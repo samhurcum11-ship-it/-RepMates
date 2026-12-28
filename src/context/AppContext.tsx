@@ -138,6 +138,51 @@ function toMillis(ts: unknown): number {
   return 0;
 }
 
+const PROFILE_CACHE_PREFIX = 'repmates_profile_cache_';
+
+function readCachedProfile(userId: string): UserProfile | null {
+  try {
+    const raw = window.localStorage.getItem(`${PROFILE_CACHE_PREFIX}${userId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as UserProfile;
+    if (parsed && parsed.uid === userId && typeof parsed.friendCode === 'string') {
+      return parsed;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return null;
+}
+
+function writeCachedProfile(prof: UserProfile): void {
+  try {
+    // Strip non-serializable Firestore timestamps before caching
+    const { createdAt: _c, updatedAt: _u, ...serializable } = prof;
+    void _c;
+    void _u;
+    window.localStorage.setItem(`${PROFILE_CACHE_PREFIX}${prof.uid}`, JSON.stringify(serializable));
+  } catch {
+    // Ignore quota/private-mode storage errors
+  }
+}
+
+function clearCachedProfile(userId?: string): void {
+  try {
+    if (userId) {
+      window.localStorage.removeItem(`${PROFILE_CACHE_PREFIX}${userId}`);
+    } else {
+      for (let i = window.localStorage.length - 1; i >= 0; i--) {
+        const key = window.localStorage.key(i);
+        if (key && key.startsWith(PROFILE_CACHE_PREFIX)) {
+          window.localStorage.removeItem(key);
+        }
+      }
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
@@ -165,9 +210,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setToast(null);
   }, []);
 
-  // Auth listener + profile bootstrap
+  // Auth listener + fast cached profile entry with background Firestore sync
   useEffect(() => {
+    let active = true;
     const unsub = onAuthStateChanged(auth, async (user) => {
+      if (!active) return;
       setFirebaseUser(user);
       setAuthError(null);
 
@@ -182,13 +229,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      setProfileLoading(true);
+      // If we've already signed in before on this device, jump straight in with the cached profile
+      // while Firestore refreshes everything live in the background.
+      const cached = readCachedProfile(user.uid);
+      if (cached) {
+        setProfile(cached);
+        setProfileLoading(false);
+        setAuthReady(true);
+      } else {
+        setProfileLoading(true);
+      }
+
       const userPath = `users/${user.uid}`;
       try {
         const userSnap = await getDoc(doc(db, 'users', user.uid));
+        if (!active) return;
         if (userSnap.exists()) {
           const data = userSnap.data() as UserProfile;
           setProfile(data);
+          writeCachedProfile(data);
         } else {
           // Reserve a unique 8-character friend code
           let code = generateFriendCode();
@@ -230,18 +289,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             createdAt: serverTimestamp(),
           });
           await batch.commit();
+          if (!active) return;
           setProfile(newProfile);
+          writeCachedProfile(newProfile);
         }
       } catch (err) {
         console.error('Failed to bootstrap profile:', err);
-        handleFirestoreError(err, OperationType.WRITE, userPath);
+        if (!cached) {
+          handleFirestoreError(err, OperationType.WRITE, userPath);
+        }
       } finally {
-        setProfileLoading(false);
-        setAuthReady(true);
+        if (active) {
+          setProfileLoading(false);
+          setAuthReady(true);
+        }
       }
     });
 
-    return () => unsub();
+    return () => {
+      active = false;
+      unsub();
+    };
   }, []);
 
   const uid = firebaseUser?.uid ?? null;
@@ -254,7 +322,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       doc(db, 'users', uid),
       (snap) => {
         if (snap.exists()) {
-          setProfile(snap.data() as UserProfile);
+          const data = snap.data() as UserProfile;
+          setProfile(data);
+          writeCachedProfile(data);
         }
       },
       (err) => {
@@ -429,9 +499,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const signOutUser = useCallback(async () => {
+    clearCachedProfile(firebaseUser?.uid);
     await logOut();
     rolloverAttemptedRef.current.clear();
-  }, []);
+  }, [firebaseUser?.uid]);
 
   const sendFriendRequestByCode = useCallback(
     async (rawCode: string): Promise<{ ok: boolean; message: string }> => {
