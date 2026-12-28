@@ -1,0 +1,340 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public-to-authenticated athletic profile without PII.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "friendCode": { "type": "string", "minLength": 8, "maxLength": 8, "pattern": "^[A-Z0-9]{8}$" },
+        "timezone": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "personalBests": { "type": "object" },
+        "badges": { "type": "array" },
+        "totalWorkouts": { "type": "integer" },
+        "totalReps": { "type": "integer" },
+        "bestStreak": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "photoURL",
+        "friendCode",
+        "timezone",
+        "personalBests",
+        "badges",
+        "totalWorkouts",
+        "totalReps",
+        "bestStreak",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Owner-only PII document storing user email.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt", "updatedAt"]
+    },
+    "FriendCode": {
+      "title": "FriendCode",
+      "description": "Exact-match lookup record mapping an 8-character friend code to a user profile.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "photoURL", "createdAt"]
+    },
+    "Friendship": {
+      "title": "Friendship",
+      "description": "Two-way friend connection requiring explicit recipient acceptance.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userIds": { "type": "array" },
+        "requesterId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recipientId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requesterName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "requesterPhoto": { "type": "string", "maxLength": 500 },
+        "requesterCode": { "type": "string", "minLength": 8, "maxLength": 8, "pattern": "^[A-Z0-9]{8}$" },
+        "recipientName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "recipientPhoto": { "type": "string", "maxLength": 500 },
+        "recipientCode": { "type": "string", "minLength": 8, "maxLength": 8, "pattern": "^[A-Z0-9]{8}$" },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "userIds",
+        "requesterId",
+        "recipientId",
+        "requesterName",
+        "requesterPhoto",
+        "requesterCode",
+        "recipientName",
+        "recipientPhoto",
+        "recipientCode",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Channel": {
+      "title": "Channel",
+      "description": "Shared workout challenge between two friends with independent dual streak tracking.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "creatorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "friendId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "participantIds": { "type": "array" },
+        "creatorName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "creatorPhoto": { "type": "string", "maxLength": 500 },
+        "friendName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "friendPhoto": { "type": "string", "maxLength": 500 },
+        "timezone": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "frequency": { "type": "string", "enum": ["daily", "every_2_days", "weekly", "monthly", "custom"] },
+        "customIntervalDays": { "type": "integer" },
+        "restDays": { "type": "array" },
+        "exercises": { "type": "array" },
+        "status": { "type": "string", "enum": ["pending", "active", "declined", "paused", "archived"] },
+        "streak": { "type": "integer" },
+        "bestStreak": { "type": "integer" },
+        "anchorDate": { "type": "string", "maxLength": 16 },
+        "currentPeriodKey": { "type": "string", "maxLength": 16 },
+        "currentPeriodDueDate": { "type": "string", "maxLength": 16 },
+        "lastEvaluatedPeriodKey": { "type": "string", "maxLength": 16 },
+        "streakCreditedPeriod": { "type": "string", "maxLength": 16 },
+        "creatorProgressPeriod": { "type": "string", "maxLength": 16 },
+        "friendProgressPeriod": { "type": "string", "maxLength": 16 },
+        "creatorCompletedExercises": { "type": "array" },
+        "friendCompletedExercises": { "type": "array" },
+        "creatorDonePeriod": { "type": "string", "maxLength": 16 },
+        "friendDonePeriod": { "type": "string", "maxLength": 16 },
+        "totalCompletedPeriods": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "name",
+        "creatorId",
+        "friendId",
+        "participantIds",
+        "creatorName",
+        "creatorPhoto",
+        "friendName",
+        "friendPhoto",
+        "timezone",
+        "frequency",
+        "restDays",
+        "exercises",
+        "status",
+        "streak",
+        "bestStreak",
+        "anchorDate",
+        "currentPeriodKey",
+        "currentPeriodDueDate",
+        "lastEvaluatedPeriodKey",
+        "streakCreditedPeriod",
+        "creatorProgressPeriod",
+        "friendProgressPeriod",
+        "creatorCompletedExercises",
+        "friendCompletedExercises",
+        "creatorDonePeriod",
+        "friendDonePeriod",
+        "totalCompletedPeriods",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChannelLog": {
+      "title": "ChannelLog",
+      "description": "Immutable per-exercise completion record under a channel.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "channelId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "exercise": {
+          "type": "string",
+          "enum": ["push_ups", "pull_ups", "chin_ups", "squats", "sit_ups", "lunges", "dips", "burpees"]
+        },
+        "repsCompleted": { "type": "integer" },
+        "targetReps": { "type": "integer" },
+        "periodKey": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "durationSec": { "type": "integer" },
+        "recorded": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "channelId",
+        "userId",
+        "userName",
+        "exercise",
+        "repsCompleted",
+        "targetReps",
+        "periodKey",
+        "durationSec",
+        "recorded",
+        "createdAt"
+      ]
+    },
+    "CollagePhoto": {
+      "title": "CollagePhoto",
+      "description": "Immutable workout snapshot visible to the owner and friends from completed channels.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "ownerPhoto": { "type": "string", "maxLength": 500 },
+        "visibleTo": { "type": "array" },
+        "exercise": {
+          "type": "string",
+          "enum": ["push_ups", "pull_ups", "chin_ups", "squats", "sit_ups", "lunges", "dips", "burpees"]
+        },
+        "reps": { "type": "integer" },
+        "durationSec": { "type": "integer" },
+        "channelNames": { "type": "array" },
+        "photoDataUrl": { "type": "string", "maxLength": 85000, "pattern": "^data:image/(jpeg|webp);base64," },
+        "dateKey": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "ownerName",
+        "ownerPhoto",
+        "visibleTo",
+        "exercise",
+        "reps",
+        "durationSec",
+        "channelNames",
+        "photoDataUrl",
+        "dateKey",
+        "createdAt"
+      ]
+    },
+    "ActivityItem": {
+      "title": "ActivityItem",
+      "description": "Completed workout log entry visible to the athlete and their accepted friends (no photos or videos).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "ownerPhoto": { "type": "string", "maxLength": 500 },
+        "visibleTo": { "type": "array" },
+        "exercise": {
+          "type": "string",
+          "enum": ["push_ups", "pull_ups", "chin_ups", "squats", "sit_ups", "lunges", "dips", "burpees"]
+        },
+        "reps": { "type": "integer" },
+        "durationSec": { "type": "integer" },
+        "channelNames": { "type": "array" },
+        "isPersonalBest": { "type": "boolean" },
+        "dateKey": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "ownerName",
+        "ownerPhoto",
+        "visibleTo",
+        "exercise",
+        "reps",
+        "durationSec",
+        "channelNames",
+        "isPersonalBest",
+        "dateKey",
+        "createdAt"
+      ]
+    },
+    "Workout": {
+      "title": "Workout",
+      "description": "Personal workout session history document owned by the athlete.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "exercise": {
+          "type": "string",
+          "enum": ["push_ups", "pull_ups", "chin_ups", "squats", "sit_ups", "lunges", "dips", "burpees"]
+        },
+        "reps": { "type": "integer" },
+        "durationSec": { "type": "integer" },
+        "completedChannelIds": { "type": "array" },
+        "isPersonalBest": { "type": "boolean" },
+        "dateKey": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "userId",
+        "exercise",
+        "reps",
+        "durationSec",
+        "completedChannelIds",
+        "isPersonalBest",
+        "dateKey",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Non-PII athletic user profiles."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Owner-only PII storage (email)."
+    },
+    "/friendCodes/{code}": {
+      "schema": { "$ref": "#/entities/FriendCode" },
+      "description": "Exact-match friend code lookup table."
+    },
+    "/friendships/{friendshipId}": {
+      "schema": { "$ref": "#/entities/Friendship" },
+      "description": "Two-party friendship requests and accepted connections."
+    },
+    "/channels/{channelId}": {
+      "schema": { "$ref": "#/entities/Channel" },
+      "description": "Two-party shared workout challenge channels."
+    },
+    "/channels/{channelId}/logs/{logId}": {
+      "schema": { "$ref": "#/entities/ChannelLog" },
+      "description": "Immutable exercise completion logs scoped to channel participants."
+    },
+    "/collage/{photoId}": {
+      "schema": { "$ref": "#/entities/CollagePhoto" },
+      "description": "Legacy immutable workout snapshots."
+    },
+    "/activity/{itemId}": {
+      "schema": { "$ref": "#/entities/ActivityItem" },
+      "description": "Photo-free completed workout feed shared with accepted friends."
+    },
+    "/workouts/{workoutId}": {
+      "schema": { "$ref": "#/entities/Workout" },
+      "description": "Personal workout history scoped to the owning user."
+    }
+  }
+}

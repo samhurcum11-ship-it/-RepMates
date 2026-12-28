@@ -1,0 +1,973 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  limit,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import {
+  auth,
+  createFirestoreId,
+  db,
+  generateFriendCode,
+  handleFirestoreError,
+  logOut,
+  makeFriendshipId,
+  OperationType,
+  signInWithGoogle,
+} from '../lib/firebase';
+import { evaluateNewBadges } from '../lib/motivation';
+import {
+  computeInitialPeriod,
+  evaluateChannelRollover,
+  getBrowserTimezone,
+  getDateKeyInTz,
+} from '../lib/periods';
+import type {
+  ActivityItem,
+  Channel,
+  ChannelExerciseConfig,
+  ChannelFrequency,
+  ExerciseKey,
+  FriendCodeDoc,
+  Friendship,
+  UserProfile,
+  WorkoutRecord,
+} from '../types';
+import { FRIEND_CODE_REGEX } from '../types';
+
+export interface CreateChannelInput {
+  name: string;
+  friend: { uid: string; displayName: string; photoURL: string };
+  exercise: {
+    exercise: ExerciseKey;
+    startReps: number;
+    increment: number;
+    maxReps: number;
+  };
+  frequency: ChannelFrequency;
+  customIntervalDays?: number;
+}
+
+export interface RecordWorkoutInput {
+  exercise: ExerciseKey;
+  totalReps: number;
+  durationSec: number;
+  completedChannelIds: string[];
+}
+
+export interface RecordWorkoutOutcome {
+  isPersonalBest: boolean;
+  previousBest: number;
+  newBadges: string[];
+  streakExtendedChannelIds: string[];
+  channelStreaksAfter: Record<string, { streak: number; bothCompleted: boolean }>;
+}
+
+export interface FriendSummary {
+  friendshipId: string;
+  uid: string;
+  displayName: string;
+  photoURL: string;
+  friendCode: string;
+  since?: unknown;
+}
+
+interface AppContextValue {
+  authReady: boolean;
+  firebaseUser: User | null;
+  profile: UserProfile | null;
+  profileLoading: boolean;
+  authError: string | null;
+  friendships: Friendship[];
+  acceptedFriends: FriendSummary[];
+  incomingFriendRequests: Friendship[];
+  outgoingFriendRequests: Friendship[];
+  channels: Channel[];
+  activeChannels: Channel[];
+  incomingChannels: Channel[];
+  outgoingPendingChannels: Channel[];
+  activityItems: ActivityItem[];
+  workouts: WorkoutRecord[];
+  signIn: () => Promise<void>;
+  signOutUser: () => Promise<void>;
+  sendFriendRequestByCode: (rawCode: string) => Promise<{ ok: boolean; message: string }>;
+  respondToFriendship: (friendship: Friendship, accept: boolean) => Promise<void>;
+  removeFriendship: (friendshipId: string) => Promise<void>;
+  createChannel: (input: CreateChannelInput) => Promise<Channel>;
+  respondToChannel: (channel: Channel, accept: boolean) => Promise<void>;
+  togglePauseChannel: (channel: Channel) => Promise<void>;
+  archiveChannel: (channel: Channel) => Promise<void>;
+  deleteChannel: (channelId: string) => Promise<void>;
+  recordSharedWorkoutSet: (input: RecordWorkoutInput) => Promise<RecordWorkoutOutcome>;
+  deleteActivityItem: (itemId: string) => Promise<void>;
+  updateProfileSettings: (updates: { displayName: string; timezone: string }) => Promise<void>;
+  toast: { message: string; tone: 'success' | 'info' | 'error' } | null;
+  showToast: (message: string, tone?: 'success' | 'info' | 'error') => void;
+  clearToast: () => void;
+}
+
+const AppContext = createContext<AppContextValue | null>(null);
+
+function sanitizeDisplayName(name: string | null | undefined): string {
+  const cleaned = (name || 'Athlete').trim().slice(0, 60);
+  return cleaned.length > 0 ? cleaned : 'Athlete';
+}
+
+function sanitizePhotoUrl(url: string | null | undefined): string {
+  if (!url || typeof url !== 'string') return '';
+  if (url.startsWith('https://') && url.length <= 500) return url;
+  return '';
+}
+
+function toMillis(ts: unknown): number {
+  if (!ts) return 0;
+  if (typeof ts === 'number') return ts;
+  if (typeof ts === 'object' && ts !== null && 'toMillis' in ts && typeof (ts as { toMillis: () => number }).toMillis === 'function') {
+    return (ts as { toMillis: () => number }).toMillis();
+  }
+  return 0;
+}
+
+export function AppProvider({ children }: { children: React.ReactNode }) {
+  const [authReady, setAuthReady] = useState(false);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [profileLoading, setProfileLoading] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  const [friendships, setFriendships] = useState<Friendship[]>([]);
+  const [channels, setChannels] = useState<Channel[]>([]);
+  const [activityItems, setActivityItems] = useState<ActivityItem[]>([]);
+  const [workouts, setWorkouts] = useState<WorkoutRecord[]>([]);
+  const [toast, setToast] = useState<{ message: string; tone: 'success' | 'info' | 'error' } | null>(null);
+
+  const toastTimerRef = useRef<number | null>(null);
+  const rolloverAttemptedRef = useRef<Set<string>>(new Set());
+
+  const showToast = useCallback((message: string, tone: 'success' | 'info' | 'error' = 'info') => {
+    setToast({ message, tone });
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 4000);
+  }, []);
+
+  const clearToast = useCallback(() => {
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    setToast(null);
+  }, []);
+
+  // Auth listener + profile bootstrap
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      setFirebaseUser(user);
+      setAuthError(null);
+
+      if (!user) {
+        setProfile(null);
+        setFriendships([]);
+        setChannels([]);
+        setActivityItems([]);
+        setWorkouts([]);
+        setProfileLoading(false);
+        setAuthReady(true);
+        return;
+      }
+
+      setProfileLoading(true);
+      const userPath = `users/${user.uid}`;
+      try {
+        const userSnap = await getDoc(doc(db, 'users', user.uid));
+        if (userSnap.exists()) {
+          const data = userSnap.data() as UserProfile;
+          setProfile(data);
+        } else {
+          // Reserve a unique 8-character friend code
+          let code = generateFriendCode();
+          for (let attempt = 0; attempt < 5; attempt++) {
+            const codeSnap = await getDoc(doc(db, 'friendCodes', code));
+            if (!codeSnap.exists()) break;
+            code = generateFriendCode();
+          }
+
+          const newProfile: UserProfile = {
+            uid: user.uid,
+            displayName: sanitizeDisplayName(user.displayName),
+            photoURL: sanitizePhotoUrl(user.photoURL),
+            friendCode: code,
+            timezone: getBrowserTimezone(),
+            personalBests: {},
+            badges: [],
+            totalWorkouts: 0,
+            totalReps: 0,
+            bestStreak: 0,
+          };
+
+          const batch = writeBatch(db);
+          batch.set(doc(db, 'users', user.uid), {
+            ...newProfile,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          batch.set(doc(db, 'users', user.uid, 'private', 'info'), {
+            uid: user.uid,
+            email: (user.email || '').slice(0, 200),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          batch.set(doc(db, 'friendCodes', code), {
+            uid: user.uid,
+            displayName: newProfile.displayName,
+            photoURL: newProfile.photoURL,
+            createdAt: serverTimestamp(),
+          });
+          await batch.commit();
+          setProfile(newProfile);
+        }
+      } catch (err) {
+        console.error('Failed to bootstrap profile:', err);
+        handleFirestoreError(err, OperationType.WRITE, userPath);
+      } finally {
+        setProfileLoading(false);
+        setAuthReady(true);
+      }
+    });
+
+    return () => unsub();
+  }, []);
+
+  const uid = firebaseUser?.uid ?? null;
+
+  // Real-time listeners gated on authReady && uid
+  useEffect(() => {
+    if (!authReady || !uid) return;
+
+    const unsubProfile = onSnapshot(
+      doc(db, 'users', uid),
+      (snap) => {
+        if (snap.exists()) {
+          setProfile(snap.data() as UserProfile);
+        }
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.GET, `users/${uid}`);
+      },
+    );
+
+    const friendshipsQuery = query(
+      collection(db, 'friendships'),
+      where('userIds', 'array-contains', uid),
+      limit(100),
+    );
+    const unsubFriendships = onSnapshot(
+      friendshipsQuery,
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as Friendship);
+        list.sort((a, b) => toMillis(b.updatedAt) - toMillis(a.updatedAt));
+        setFriendships(list);
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, 'friendships');
+      },
+    );
+
+    const channelsQuery = query(
+      collection(db, 'channels'),
+      where('participantIds', 'array-contains', uid),
+      limit(100),
+    );
+    const unsubChannels = onSnapshot(
+      channelsQuery,
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as Channel);
+        list.sort((a, b) => toMillis(b.updatedAt) - toMillis(a.updatedAt));
+        setChannels(list);
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, 'channels');
+      },
+    );
+
+    const activityQuery = query(
+      collection(db, 'activity'),
+      where('visibleTo', 'array-contains', uid),
+      limit(80),
+    );
+    const unsubActivity = onSnapshot(
+      activityQuery,
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as ActivityItem);
+        list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+        setActivityItems(list);
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, 'activity');
+      },
+    );
+
+    const workoutsQuery = query(
+      collection(db, 'workouts'),
+      where('userId', '==', uid),
+      limit(100),
+    );
+    const unsubWorkouts = onSnapshot(
+      workoutsQuery,
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as WorkoutRecord);
+        list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+        setWorkouts(list);
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, 'workouts');
+      },
+    );
+
+    return () => {
+      unsubProfile();
+      unsubFriendships();
+      unsubChannels();
+      unsubActivity();
+      unsubWorkouts();
+    };
+  }, [authReady, uid]);
+
+  // Evaluate expired active channel periods OUTSIDE onSnapshot
+  useEffect(() => {
+    if (!uid || channels.length === 0) return;
+
+    const now = new Date();
+    for (const ch of channels) {
+      if (ch.status !== 'active') continue;
+      const attemptKey = `${ch.id}:${ch.currentPeriodKey}`;
+      if (rolloverAttemptedRef.current.has(attemptKey)) continue;
+
+      const patch = evaluateChannelRollover(ch, now);
+      if (!patch) continue;
+
+      rolloverAttemptedRef.current.add(attemptKey);
+      updateDoc(doc(db, 'channels', ch.id), {
+        currentPeriodKey: patch.currentPeriodKey,
+        currentPeriodDueDate: patch.currentPeriodDueDate,
+        lastEvaluatedPeriodKey: patch.lastEvaluatedPeriodKey,
+        exercises: patch.exercises,
+        streak: patch.streak,
+        creatorProgressPeriod: patch.creatorProgressPeriod,
+        friendProgressPeriod: patch.friendProgressPeriod,
+        creatorCompletedExercises: patch.creatorCompletedExercises,
+        friendCompletedExercises: patch.friendCompletedExercises,
+        creatorDonePeriod: patch.creatorDonePeriod,
+        friendDonePeriod: patch.friendDonePeriod,
+        updatedAt: serverTimestamp(),
+      }).catch((err) => {
+        console.warn('Channel rollover skipped (may have already been updated by friend):', err);
+      });
+    }
+  }, [uid, channels]);
+
+  // Derived collections
+  const acceptedFriends = useMemo<FriendSummary[]>(() => {
+    if (!uid) return [];
+    return friendships
+      .filter((f) => f.status === 'accepted')
+      .map((f) => {
+        const isRequester = f.requesterId === uid;
+        return {
+          friendshipId: f.id,
+          uid: isRequester ? f.recipientId : f.requesterId,
+          displayName: isRequester ? f.recipientName : f.requesterName,
+          photoURL: isRequester ? f.recipientPhoto : f.requesterPhoto,
+          friendCode: isRequester ? f.recipientCode : f.requesterCode,
+          since: f.updatedAt,
+        };
+      });
+  }, [friendships, uid]);
+
+  const incomingFriendRequests = useMemo(
+    () => (uid ? friendships.filter((f) => f.status === 'pending' && f.recipientId === uid) : []),
+    [friendships, uid],
+  );
+
+  const outgoingFriendRequests = useMemo(
+    () => (uid ? friendships.filter((f) => f.status === 'pending' && f.requesterId === uid) : []),
+    [friendships, uid],
+  );
+
+  const activeChannels = useMemo(
+    () => channels.filter((c) => c.status === 'active'),
+    [channels],
+  );
+
+  const incomingChannels = useMemo(
+    () => (uid ? channels.filter((c) => c.status === 'pending' && c.friendId === uid) : []),
+    [channels, uid],
+  );
+
+  const outgoingPendingChannels = useMemo(
+    () => (uid ? channels.filter((c) => c.status === 'pending' && c.creatorId === uid) : []),
+    [channels, uid],
+  );
+
+  // Actions
+  const signIn = useCallback(async () => {
+    setAuthError(null);
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Sign-in failed. Please try again.';
+      if (!msg.includes('popup-closed-by-user')) {
+        setAuthError(msg);
+      }
+    }
+  }, []);
+
+  const signOutUser = useCallback(async () => {
+    await logOut();
+    rolloverAttemptedRef.current.clear();
+  }, []);
+
+  const sendFriendRequestByCode = useCallback(
+    async (rawCode: string): Promise<{ ok: boolean; message: string }> => {
+      if (!uid || !profile) {
+        return { ok: false, message: 'Sign in first to add friends.' };
+      }
+      const code = rawCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (!FRIEND_CODE_REGEX.test(code)) {
+        return { ok: false, message: 'Enter a valid 8-character friend code.' };
+      }
+      if (code === profile.friendCode) {
+        return { ok: false, message: "That's your own friend code." };
+      }
+
+      try {
+        const codeSnap = await getDoc(doc(db, 'friendCodes', code));
+        if (!codeSnap.exists()) {
+          return { ok: false, message: `No athlete found with code ${code}.` };
+        }
+        const target = codeSnap.data() as FriendCodeDoc;
+        if (target.uid === uid) {
+          return { ok: false, message: "That's your own friend code." };
+        }
+
+        const fId = makeFriendshipId(uid, target.uid);
+        const existingSnap = await getDoc(doc(db, 'friendships', fId));
+        if (existingSnap.exists()) {
+          const ex = existingSnap.data() as Friendship;
+          if (ex.status === 'accepted') {
+            return { ok: false, message: `You're already friends with ${target.displayName}.` };
+          }
+          if (ex.status === 'pending') {
+            return {
+              ok: false,
+              message:
+                ex.requesterId === uid
+                  ? `Request already sent to ${target.displayName}.`
+                  : `${target.displayName} already sent you a request — accept it below.`,
+            };
+          }
+          // Declined before -> allow fresh request by removing old doc first
+          await deleteDoc(doc(db, 'friendships', fId));
+        }
+
+        const userIds = [uid, target.uid].sort();
+        await setDoc(doc(db, 'friendships', fId), {
+          id: fId,
+          userIds,
+          requesterId: uid,
+          recipientId: target.uid,
+          requesterName: profile.displayName,
+          requesterPhoto: profile.photoURL,
+          requesterCode: profile.friendCode,
+          recipientName: sanitizeDisplayName(target.displayName),
+          recipientPhoto: sanitizePhotoUrl(target.photoURL),
+          recipientCode: code,
+          status: 'pending',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        showToast(`Friend request sent to ${target.displayName}.`, 'success');
+        return { ok: true, message: `Request sent to ${target.displayName}. Waiting for them to accept.` };
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, 'friendships');
+      }
+    },
+    [uid, profile, showToast],
+  );
+
+  const respondToFriendship = useCallback(
+    async (friendship: Friendship, accept: boolean) => {
+      if (!uid || !profile) return;
+      const path = `friendships/${friendship.id}`;
+      try {
+        await updateDoc(doc(db, 'friendships', friendship.id), {
+          status: accept ? 'accepted' : 'declined',
+          recipientName: profile.displayName,
+          recipientPhoto: profile.photoURL,
+          updatedAt: serverTimestamp(),
+        });
+        showToast(
+          accept ? `You and ${friendship.requesterName} are now friends.` : 'Friend request declined.',
+          accept ? 'success' : 'info',
+        );
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      }
+    },
+    [uid, profile, showToast],
+  );
+
+  const removeFriendship = useCallback(
+    async (friendshipId: string) => {
+      const path = `friendships/${friendshipId}`;
+      try {
+        await deleteDoc(doc(db, 'friendships', friendshipId));
+        showToast('Removed from friends list.', 'info');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, path);
+      }
+    },
+    [showToast],
+  );
+
+  const createChannel = useCallback(
+    async (input: CreateChannelInput): Promise<Channel> => {
+      if (!uid || !profile) {
+        throw new Error('Must be signed in to create a challenge.');
+      }
+      const id = createFirestoreId('ch');
+      const single = input.exercise;
+      const exercises: ChannelExerciseConfig[] = [
+        {
+          exercise: single.exercise,
+          startReps: Math.max(1, Math.min(500, Math.round(single.startReps))),
+          currentReps: Math.max(1, Math.min(500, Math.round(single.startReps))),
+          increment: Math.max(0, Math.min(200, Math.round(single.increment))),
+          maxReps: 0,
+        },
+      ];
+
+      const customDays =
+        input.frequency === 'custom'
+          ? Math.max(1, Math.min(365, Math.round(input.customIntervalDays || 1)))
+          : undefined;
+
+      const newChannel: Channel = {
+        id,
+        name: input.name.trim().slice(0, 60) || 'Workout Challenge',
+        creatorId: uid,
+        friendId: input.friend.uid,
+        participantIds: [uid, input.friend.uid].sort(),
+        creatorName: profile.displayName,
+        creatorPhoto: profile.photoURL,
+        friendName: sanitizeDisplayName(input.friend.displayName),
+        friendPhoto: sanitizePhotoUrl(input.friend.photoURL),
+        timezone: profile.timezone || getBrowserTimezone(),
+        frequency: input.frequency,
+        ...(customDays !== undefined ? { customIntervalDays: customDays } : {}),
+        restDays: [],
+        exercises,
+        status: 'pending',
+        streak: 0,
+        bestStreak: 0,
+        anchorDate: '',
+        currentPeriodKey: '',
+        currentPeriodDueDate: '',
+        lastEvaluatedPeriodKey: '',
+        streakCreditedPeriod: '',
+        creatorProgressPeriod: '',
+        friendProgressPeriod: '',
+        creatorCompletedExercises: [],
+        friendCompletedExercises: [],
+        creatorDonePeriod: '',
+        friendDonePeriod: '',
+        totalCompletedPeriods: 0,
+      };
+
+      const path = `channels/${id}`;
+      try {
+        await setDoc(doc(db, 'channels', id), {
+          ...newChannel,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        showToast(`Challenge invite sent to ${input.friend.displayName}.`, 'success');
+        return newChannel;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, path);
+      }
+    },
+    [uid, profile, showToast],
+  );
+
+  const respondToChannel = useCallback(
+    async (channel: Channel, accept: boolean) => {
+      if (!uid || !profile) return;
+      const path = `channels/${channel.id}`;
+      try {
+        if (accept) {
+          const initial = computeInitialPeriod(
+            channel.timezone,
+            channel.frequency,
+            channel.customIntervalDays,
+          );
+          await updateDoc(doc(db, 'channels', channel.id), {
+            status: 'active',
+            anchorDate: initial.anchorDate,
+            currentPeriodKey: initial.periodKey,
+            currentPeriodDueDate: initial.dueDate,
+            friendName: profile.displayName,
+            friendPhoto: profile.photoURL,
+            updatedAt: serverTimestamp(),
+          });
+          showToast(`"${channel.name}" is now live. Time to lock in.`, 'success');
+        } else {
+          await updateDoc(doc(db, 'channels', channel.id), {
+            status: 'declined',
+            friendName: profile.displayName,
+            friendPhoto: profile.photoURL,
+            updatedAt: serverTimestamp(),
+          });
+          showToast(`Declined "${channel.name}".`, 'info');
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      }
+    },
+    [uid, profile, showToast],
+  );
+
+  const togglePauseChannel = useCallback(
+    async (channel: Channel) => {
+      const nextStatus = channel.status === 'paused' ? 'active' : 'paused';
+      try {
+        await updateDoc(doc(db, 'channels', channel.id), {
+          status: nextStatus,
+          updatedAt: serverTimestamp(),
+        });
+        showToast(nextStatus === 'paused' ? 'Challenge paused.' : 'Challenge resumed.', 'info');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `channels/${channel.id}`);
+      }
+    },
+    [showToast],
+  );
+
+  const archiveChannel = useCallback(
+    async (channel: Channel) => {
+      try {
+        await updateDoc(doc(db, 'channels', channel.id), {
+          status: 'archived',
+          updatedAt: serverTimestamp(),
+        });
+        showToast(`Archived "${channel.name}".`, 'info');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `channels/${channel.id}`);
+      }
+    },
+    [showToast],
+  );
+
+  const deleteChannel = useCallback(
+    async (channelId: string) => {
+      try {
+        await deleteDoc(doc(db, 'channels', channelId));
+        showToast('Challenge deleted.', 'info');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `channels/${channelId}`);
+      }
+    },
+    [showToast],
+  );
+
+  const recordSharedWorkoutSet = useCallback(
+    async (input: RecordWorkoutInput): Promise<RecordWorkoutOutcome> => {
+      if (!uid || !profile) {
+        throw new Error('Must be signed in to save a workout.');
+      }
+
+      const prevBest = profile.personalBests?.[input.exercise] ?? 0;
+      const isPersonalBest = input.totalReps > prevBest;
+      const nextPersonalBests = {
+        ...(profile.personalBests ?? {}),
+        ...(isPersonalBest ? { [input.exercise]: input.totalReps } : {}),
+      };
+
+      const streakExtendedChannelIds: string[] = [];
+      const channelStreaksAfter: Record<string, { streak: number; bothCompleted: boolean }> = {};
+      const completedChannelNames: string[] = [];
+      const updatedBestStreakCandidates: number[] = [profile.bestStreak ?? 0];
+
+      const batch = writeBatch(db);
+      const actuallyCompletedIds: string[] = [];
+
+      for (const channelId of input.completedChannelIds) {
+        const ch = channels.find((c) => c.id === channelId);
+        if (!ch || ch.status !== 'active' || !ch.currentPeriodKey) continue;
+
+        const exCfg = ch.exercises.find((e) => e.exercise === input.exercise);
+        if (!exCfg) continue;
+
+        const isCreator = ch.creatorId === uid;
+        const myProgressPeriod = isCreator ? ch.creatorProgressPeriod : ch.friendProgressPeriod;
+        const myCompletedList =
+          myProgressPeriod === ch.currentPeriodKey
+            ? [...(isCreator ? ch.creatorCompletedExercises : ch.friendCompletedExercises)]
+            : [];
+
+        // Enforce "each challenge can only be completed once per period"
+        if (myCompletedList.includes(input.exercise)) continue;
+
+        myCompletedList.push(input.exercise);
+        const allDoneForMe = ch.exercises.every((e) => myCompletedList.includes(e.exercise));
+        const otherDonePeriod = isCreator ? ch.friendDonePeriod : ch.creatorDonePeriod;
+        const bothDoneNow = allDoneForMe && otherDonePeriod === ch.currentPeriodKey;
+        const shouldCreditStreak = bothDoneNow && ch.streakCreditedPeriod !== ch.currentPeriodKey;
+
+        const nextStreak = shouldCreditStreak ? ch.streak + 1 : ch.streak;
+        const nextBest = Math.max(ch.bestStreak, nextStreak);
+        const nextTotalPeriods = shouldCreditStreak ? ch.totalCompletedPeriods + 1 : ch.totalCompletedPeriods;
+
+        if (shouldCreditStreak) {
+          streakExtendedChannelIds.push(ch.id);
+        }
+        updatedBestStreakCandidates.push(nextBest);
+        channelStreaksAfter[ch.id] = { streak: nextStreak, bothCompleted: bothDoneNow };
+        actuallyCompletedIds.push(ch.id);
+        completedChannelNames.push(ch.name);
+
+        const patch: Record<string, unknown> = {
+          updatedAt: serverTimestamp(),
+        };
+
+        if (isCreator) {
+          patch.creatorProgressPeriod = ch.currentPeriodKey;
+          patch.creatorCompletedExercises = myCompletedList.slice(0, 8);
+          patch.creatorDonePeriod = allDoneForMe ? ch.currentPeriodKey : ch.creatorDonePeriod;
+        } else {
+          patch.friendProgressPeriod = ch.currentPeriodKey;
+          patch.friendCompletedExercises = myCompletedList.slice(0, 8);
+          patch.friendDonePeriod = allDoneForMe ? ch.currentPeriodKey : ch.friendDonePeriod;
+        }
+
+        if (shouldCreditStreak) {
+          patch.streak = nextStreak;
+          patch.bestStreak = nextBest;
+          patch.streakCreditedPeriod = ch.currentPeriodKey;
+          patch.totalCompletedPeriods = nextTotalPeriods;
+        }
+
+        batch.update(doc(db, 'channels', ch.id), patch);
+
+        const logId = createFirestoreId('log');
+        batch.set(doc(db, 'channels', ch.id, 'logs', logId), {
+          id: logId,
+          channelId: ch.id,
+          userId: uid,
+          userName: profile.displayName,
+          exercise: input.exercise,
+          repsCompleted: Math.max(1, Math.round(input.totalReps)),
+          targetReps: exCfg.currentReps,
+          periodKey: ch.currentPeriodKey,
+          durationSec: Math.max(0, Math.min(7200, Math.round(input.durationSec))),
+          recorded: true,
+          createdAt: serverTimestamp(),
+        });
+      }
+
+      const workoutId = createFirestoreId('wk');
+      const todayKey = getDateKeyInTz(new Date(), profile.timezone || getBrowserTimezone());
+      batch.set(doc(db, 'workouts', workoutId), {
+        id: workoutId,
+        userId: uid,
+        exercise: input.exercise,
+        reps: Math.max(1, Math.round(input.totalReps)),
+        durationSec: Math.max(0, Math.min(7200, Math.round(input.durationSec))),
+        completedChannelIds: actuallyCompletedIds.slice(0, 20),
+        isPersonalBest,
+        dateKey: todayKey,
+        createdAt: serverTimestamp(),
+      });
+
+      const nextTotalWorkouts = (profile.totalWorkouts ?? 0) + 1;
+      const nextTotalReps = (profile.totalReps ?? 0) + Math.max(1, Math.round(input.totalReps));
+      const nextBestStreak = Math.max(...updatedBestStreakCandidates);
+      const newBadges = evaluateNewBadges(
+        {
+          badges: profile.badges ?? [],
+          totalWorkouts: nextTotalWorkouts,
+          totalReps: nextTotalReps,
+          bestStreak: nextBestStreak,
+        },
+        isPersonalBest,
+      );
+      const nextBadges = [...(profile.badges ?? []), ...newBadges].slice(0, 24);
+
+      batch.update(doc(db, 'users', uid), {
+        personalBests: nextPersonalBests,
+        badges: nextBadges,
+        totalWorkouts: nextTotalWorkouts,
+        totalReps: nextTotalReps,
+        bestStreak: nextBestStreak,
+        updatedAt: serverTimestamp(),
+      });
+
+      const activityId = createFirestoreId('act');
+      const visibleSet = new Set<string>([uid]);
+      // Share completed workout activity with accepted friends so everyone sees each other's workouts
+      for (const f of acceptedFriends.slice(0, 19)) {
+        visibleSet.add(f.uid);
+      }
+      batch.set(doc(db, 'activity', activityId), {
+        id: activityId,
+        ownerId: uid,
+        ownerName: profile.displayName,
+        ownerPhoto: profile.photoURL,
+        visibleTo: Array.from(visibleSet).slice(0, 20),
+        exercise: input.exercise,
+        reps: Math.max(1, Math.round(input.totalReps)),
+        durationSec: Math.max(0, Math.min(7200, Math.round(input.durationSec))),
+        channelNames: completedChannelNames.slice(0, 10),
+        isPersonalBest,
+        dateKey: todayKey,
+        createdAt: serverTimestamp(),
+      });
+
+      try {
+        await batch.commit();
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, 'workout_batch');
+      }
+
+      return {
+        isPersonalBest,
+        previousBest: prevBest,
+        newBadges,
+        streakExtendedChannelIds,
+        channelStreaksAfter,
+      };
+    },
+    [uid, profile, channels, acceptedFriends],
+  );
+
+  const deleteActivityItem = useCallback(
+    async (itemId: string) => {
+      try {
+        await deleteDoc(doc(db, 'activity', itemId));
+        showToast('Workout removed from Activity.', 'info');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `activity/${itemId}`);
+      }
+    },
+    [showToast],
+  );
+
+  const updateProfileSettings = useCallback(
+    async (updates: { displayName: string; timezone: string }) => {
+      if (!uid || !profile) return;
+      const cleanName = sanitizeDisplayName(updates.displayName);
+      const cleanTz = updates.timezone.trim().slice(0, 64) || getBrowserTimezone();
+      try {
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'users', uid), {
+          displayName: cleanName,
+          timezone: cleanTz,
+          updatedAt: serverTimestamp(),
+        });
+        batch.update(doc(db, 'friendCodes', profile.friendCode), {
+          displayName: cleanName,
+          photoURL: profile.photoURL,
+        });
+        await batch.commit();
+        showToast('Profile saved.', 'success');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+      }
+    },
+    [uid, profile, showToast],
+  );
+
+  const value = useMemo<AppContextValue>(
+    () => ({
+      authReady,
+      firebaseUser,
+      profile,
+      profileLoading,
+      authError,
+      friendships,
+      acceptedFriends,
+      incomingFriendRequests,
+      outgoingFriendRequests,
+      channels,
+      activeChannels,
+      incomingChannels,
+      outgoingPendingChannels,
+      activityItems,
+      workouts,
+      signIn,
+      signOutUser,
+      sendFriendRequestByCode,
+      respondToFriendship,
+      removeFriendship,
+      createChannel,
+      respondToChannel,
+      togglePauseChannel,
+      archiveChannel,
+      deleteChannel,
+      recordSharedWorkoutSet,
+      deleteActivityItem,
+      updateProfileSettings,
+      toast,
+      showToast,
+      clearToast,
+    }),
+    [
+      authReady,
+      firebaseUser,
+      profile,
+      profileLoading,
+      authError,
+      friendships,
+      acceptedFriends,
+      incomingFriendRequests,
+      outgoingFriendRequests,
+      channels,
+      activeChannels,
+      incomingChannels,
+      outgoingPendingChannels,
+      activityItems,
+      workouts,
+      signIn,
+      signOutUser,
+      sendFriendRequestByCode,
+      respondToFriendship,
+      removeFriendship,
+      createChannel,
+      respondToChannel,
+      togglePauseChannel,
+      archiveChannel,
+      deleteChannel,
+      recordSharedWorkoutSet,
+      deleteActivityItem,
+      updateProfileSettings,
+      toast,
+      showToast,
+      clearToast,
+    ],
+  );
+
+  return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
+}
+
+export function useApp(): AppContextValue {
+  const ctx = useContext(AppContext);
+  if (!ctx) throw new Error('useApp must be used within AppProvider');
+  return ctx;
+}

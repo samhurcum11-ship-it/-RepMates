@@ -1,0 +1,625 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Shared Primitives ----------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidFriendCode(code) {
+      return code is string && code.size() == 8 && code.matches('^[A-Z0-9]{8}$');
+    }
+
+    function isValidUrlOrEmpty(val) {
+      return val is string && val.size() <= 500 && (val.size() == 0 || val.matches('^https://.*'));
+    }
+
+    function isValidDateKeyOrEmpty(val) {
+      return val is string && val.size() <= 16 && (val.size() == 0 || val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'));
+    }
+
+    function isValidExercise(ex) {
+      return ex is string && ex in [
+        'push_ups',
+        'pull_ups',
+        'chin_ups',
+        'squats',
+        'sit_ups',
+        'lunges',
+        'dips',
+        'burpees'
+      ];
+    }
+
+    function isValidFrequency(freq) {
+      return freq is string && freq in ['daily', 'every_2_days', 'weekly', 'monthly', 'custom'];
+    }
+
+    function isValidChannelStatus(status) {
+      return status is string && status in ['pending', 'active', 'declined', 'paused', 'archived'];
+    }
+
+    function isValidBoundedStringList(listVal, maxLen) {
+      return listVal is list
+        && listVal.size() <= maxLen
+        && (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() <= 60));
+    }
+
+    function isValidPersonalBests(pb) {
+      return pb is map
+        && pb.size() <= 8
+        && pb.keys().hasOnly([
+          'push_ups',
+          'pull_ups',
+          'chin_ups',
+          'squats',
+          'sit_ups',
+          'lunges',
+          'dips',
+          'burpees'
+        ]);
+    }
+
+    // ---------- Validation Blueprints ----------
+    function isValidUser(data) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'photoURL', 'friendCode', 'timezone',
+          'personalBests', 'badges', 'totalWorkouts', 'totalReps',
+          'bestStreak', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'photoURL', 'friendCode', 'timezone',
+          'personalBests', 'badges', 'totalWorkouts', 'totalReps',
+          'bestStreak', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
+        && isValidUrlOrEmpty(data.photoURL)
+        && isValidFriendCode(data.friendCode)
+        && data.timezone is string && data.timezone.size() >= 1 && data.timezone.size() <= 64
+        && isValidPersonalBests(data.personalBests)
+        && isValidBoundedStringList(data.badges, 24)
+        && data.totalWorkouts is int && data.totalWorkouts >= 0 && data.totalWorkouts <= 1000000
+        && data.totalReps is int && data.totalReps >= 0 && data.totalReps <= 100000000
+        && data.bestStreak is int && data.bestStreak >= 0 && data.bestStreak <= 100000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPrivateUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() <= 200
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFriendCodeDoc(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'photoURL', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'photoURL', 'createdAt'])
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
+        && isValidUrlOrEmpty(data.photoURL)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidFriendship(data) {
+      return data.keys().hasAll([
+          'id', 'userIds', 'requesterId', 'recipientId',
+          'requesterName', 'requesterPhoto', 'requesterCode',
+          'recipientName', 'recipientPhoto', 'recipientCode',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userIds', 'requesterId', 'recipientId',
+          'requesterName', 'requesterPhoto', 'requesterCode',
+          'recipientName', 'recipientPhoto', 'recipientCode',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.userIds is list && data.userIds.size() == 2
+        && data.userIds[0] is string && data.userIds[1] is string
+        && isValidId(data.requesterId)
+        && isValidId(data.recipientId)
+        && data.requesterId != data.recipientId
+        && data.requesterId in data.userIds
+        && data.recipientId in data.userIds
+        && data.requesterName is string && data.requesterName.size() >= 1 && data.requesterName.size() <= 60
+        && isValidUrlOrEmpty(data.requesterPhoto)
+        && isValidFriendCode(data.requesterCode)
+        && data.recipientName is string && data.recipientName.size() >= 1 && data.recipientName.size() <= 60
+        && isValidUrlOrEmpty(data.recipientPhoto)
+        && isValidFriendCode(data.recipientCode)
+        && data.status is string && data.status in ['pending', 'accepted', 'declined']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChannelExerciseEntry(entry) {
+      return entry is map
+        && entry.keys().hasAll(['exercise', 'startReps', 'currentReps', 'increment', 'maxReps'])
+        && entry.keys().hasOnly(['exercise', 'startReps', 'currentReps', 'increment', 'maxReps'])
+        && isValidExercise(entry.exercise)
+        && entry.startReps is int && entry.startReps >= 1 && entry.startReps <= 500
+        && entry.currentReps is int && entry.currentReps >= 1 && entry.currentReps <= 2000
+        && entry.increment is int && entry.increment >= 0 && entry.increment <= 200
+        && entry.maxReps is int && entry.maxReps >= 0 && entry.maxReps <= 5000;
+    }
+
+    function isValidChannel(data) {
+      return data.keys().hasAll([
+          'id', 'name', 'creatorId', 'friendId', 'participantIds',
+          'creatorName', 'creatorPhoto', 'friendName', 'friendPhoto',
+          'timezone', 'frequency', 'restDays', 'exercises', 'status',
+          'streak', 'bestStreak', 'anchorDate', 'currentPeriodKey',
+          'currentPeriodDueDate', 'lastEvaluatedPeriodKey', 'streakCreditedPeriod',
+          'creatorProgressPeriod', 'friendProgressPeriod',
+          'creatorCompletedExercises', 'friendCompletedExercises',
+          'creatorDonePeriod', 'friendDonePeriod', 'totalCompletedPeriods',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'creatorId', 'friendId', 'participantIds',
+          'creatorName', 'creatorPhoto', 'friendName', 'friendPhoto',
+          'timezone', 'frequency', 'customIntervalDays', 'restDays', 'exercises', 'status',
+          'streak', 'bestStreak', 'anchorDate', 'currentPeriodKey',
+          'currentPeriodDueDate', 'lastEvaluatedPeriodKey', 'streakCreditedPeriod',
+          'creatorProgressPeriod', 'friendProgressPeriod',
+          'creatorCompletedExercises', 'friendCompletedExercises',
+          'creatorDonePeriod', 'friendDonePeriod', 'totalCompletedPeriods',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && isValidId(data.creatorId)
+        && isValidId(data.friendId)
+        && data.creatorId != data.friendId
+        && data.participantIds is list && data.participantIds.size() == 2
+        && data.creatorId in data.participantIds
+        && data.friendId in data.participantIds
+        && data.creatorName is string && data.creatorName.size() >= 1 && data.creatorName.size() <= 60
+        && isValidUrlOrEmpty(data.creatorPhoto)
+        && data.friendName is string && data.friendName.size() >= 1 && data.friendName.size() <= 60
+        && isValidUrlOrEmpty(data.friendPhoto)
+        && data.timezone is string && data.timezone.size() >= 1 && data.timezone.size() <= 64
+        && isValidFrequency(data.frequency)
+        && (!('customIntervalDays' in data) || (data.customIntervalDays is int && data.customIntervalDays >= 1 && data.customIntervalDays <= 365))
+        && (data.frequency != 'custom' || ('customIntervalDays' in data && data.customIntervalDays is int && data.customIntervalDays >= 1 && data.customIntervalDays <= 365))
+        && data.restDays is list && data.restDays.size() <= 6
+        && (data.restDays.size() == 0 || (data.restDays[0] is int && data.restDays[0] >= 0 && data.restDays[0] <= 6))
+        && data.exercises is list && data.exercises.size() >= 1 && data.exercises.size() <= 8
+        && isValidChannelExerciseEntry(data.exercises[0])
+        && isValidChannelStatus(data.status)
+        && data.streak is int && data.streak >= 0 && data.streak <= 100000
+        && data.bestStreak is int && data.bestStreak >= 0 && data.bestStreak <= 100000
+        && isValidDateKeyOrEmpty(data.anchorDate)
+        && isValidDateKeyOrEmpty(data.currentPeriodKey)
+        && isValidDateKeyOrEmpty(data.currentPeriodDueDate)
+        && isValidDateKeyOrEmpty(data.lastEvaluatedPeriodKey)
+        && isValidDateKeyOrEmpty(data.streakCreditedPeriod)
+        && isValidDateKeyOrEmpty(data.creatorProgressPeriod)
+        && isValidDateKeyOrEmpty(data.friendProgressPeriod)
+        && isValidBoundedStringList(data.creatorCompletedExercises, 8)
+        && isValidBoundedStringList(data.friendCompletedExercises, 8)
+        && isValidDateKeyOrEmpty(data.creatorDonePeriod)
+        && isValidDateKeyOrEmpty(data.friendDonePeriod)
+        && data.totalCompletedPeriods is int && data.totalCompletedPeriods >= 0 && data.totalCompletedPeriods <= 100000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChannelLog(data) {
+      return data.keys().hasAll([
+          'id', 'channelId', 'userId', 'userName', 'exercise',
+          'repsCompleted', 'targetReps', 'periodKey', 'durationSec',
+          'recorded', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'channelId', 'userId', 'userName', 'exercise',
+          'repsCompleted', 'targetReps', 'periodKey', 'durationSec',
+          'recorded', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.channelId)
+        && isValidId(data.userId)
+        && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 60
+        && isValidExercise(data.exercise)
+        && data.repsCompleted is int && data.repsCompleted >= 1 && data.repsCompleted <= 5000
+        && data.targetReps is int && data.targetReps >= 1 && data.targetReps <= 5000
+        && isValidDateKeyOrEmpty(data.periodKey) && data.periodKey.size() == 10
+        && data.durationSec is int && data.durationSec >= 0 && data.durationSec <= 7200
+        && data.recorded is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCollage(data) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'ownerName', 'ownerPhoto', 'visibleTo',
+          'exercise', 'reps', 'durationSec', 'channelNames',
+          'photoDataUrl', 'dateKey', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'ownerName', 'ownerPhoto', 'visibleTo',
+          'exercise', 'reps', 'durationSec', 'channelNames',
+          'photoDataUrl', 'dateKey', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 60
+        && isValidUrlOrEmpty(data.ownerPhoto)
+        && data.visibleTo is list && data.visibleTo.size() >= 1 && data.visibleTo.size() <= 20
+        && data.visibleTo[0] is string
+        && isValidExercise(data.exercise)
+        && data.reps is int && data.reps >= 1 && data.reps <= 5000
+        && data.durationSec is int && data.durationSec >= 0 && data.durationSec <= 7200
+        && isValidBoundedStringList(data.channelNames, 10)
+        && data.photoDataUrl is string && data.photoDataUrl.size() >= 30 && data.photoDataUrl.size() <= 85000
+        && data.photoDataUrl.matches('^data:image/(jpeg|webp);base64,.*')
+        && data.dateKey is string && data.dateKey.size() == 10 && data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.createdAt is timestamp;
+    }
+
+    function isValidActivity(data) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'ownerName', 'ownerPhoto', 'visibleTo',
+          'exercise', 'reps', 'durationSec', 'channelNames',
+          'isPersonalBest', 'dateKey', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'ownerName', 'ownerPhoto', 'visibleTo',
+          'exercise', 'reps', 'durationSec', 'channelNames',
+          'isPersonalBest', 'dateKey', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 60
+        && isValidUrlOrEmpty(data.ownerPhoto)
+        && data.visibleTo is list && data.visibleTo.size() >= 1 && data.visibleTo.size() <= 20
+        && data.visibleTo[0] is string
+        && isValidExercise(data.exercise)
+        && data.reps is int && data.reps >= 1 && data.reps <= 5000
+        && data.durationSec is int && data.durationSec >= 0 && data.durationSec <= 7200
+        && isValidBoundedStringList(data.channelNames, 10)
+        && data.isPersonalBest is bool
+        && data.dateKey is string && data.dateKey.size() == 10 && data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.createdAt is timestamp;
+    }
+
+    function isValidWorkout(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'exercise', 'reps', 'durationSec',
+          'completedChannelIds', 'isPersonalBest', 'dateKey', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'exercise', 'reps', 'durationSec',
+          'completedChannelIds', 'isPersonalBest', 'dateKey', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && isValidExercise(data.exercise)
+        && data.reps is int && data.reps >= 1 && data.reps <= 5000
+        && data.durationSec is int && data.durationSec >= 0 && data.durationSec <= 7200
+        && isValidBoundedStringList(data.completedChannelIds, 20)
+        && data.isPersonalBest is bool
+        && data.dateKey is string && data.dateKey.size() == 10 && data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.createdAt is timestamp;
+    }
+
+    // ---------- Collection Rules ----------
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId);
+      allow list: if false;
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isValidUser(incoming())
+        && userId == request.auth.uid
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isValidUser(incoming())
+        && userId == request.auth.uid
+        && incoming().uid == existing().uid
+        && incoming().friendCode == existing().friendCode
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'photoURL', 'timezone', 'personalBests',
+          'badges', 'totalWorkouts', 'totalReps', 'bestStreak', 'updatedAt'
+        ]);
+      allow delete: if false;
+
+      match /private/{docId} {
+        allow get: if isOwner(userId) && isValidId(userId) && docId == 'info';
+        allow list: if false;
+        allow create: if isVerified()
+          && isOwner(userId)
+          && isValidId(userId)
+          && docId == 'info'
+          && isValidPrivateUser(incoming())
+          && incoming().uid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified()
+          && isOwner(userId)
+          && isValidId(userId)
+          && docId == 'info'
+          && isValidPrivateUser(incoming())
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
+        allow delete: if false;
+      }
+    }
+
+    match /friendCodes/{code} {
+      allow get: if isSignedIn() && isValidFriendCode(code);
+      allow list: if false;
+      allow create: if isVerified()
+        && isValidFriendCode(code)
+        && isValidFriendCodeDoc(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isVerified()
+        && isValidFriendCode(code)
+        && isValidFriendCodeDoc(incoming())
+        && existing().uid == request.auth.uid
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL']);
+      allow delete: if false;
+    }
+
+    match /friendships/{friendshipId} {
+      allow get: if isSignedIn() && isValidId(friendshipId) && request.auth.uid in existing().userIds;
+      allow list: if isSignedIn() && request.auth.uid in resource.data.userIds;
+      allow create: if isVerified()
+        && isValidId(friendshipId)
+        && isValidFriendship(incoming())
+        && incoming().id == friendshipId
+        && incoming().requesterId == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(incoming().recipientId));
+      allow update: if isVerified()
+        && isValidId(friendshipId)
+        && isValidFriendship(incoming())
+        && incoming().id == existing().id
+        && incoming().userIds == existing().userIds
+        && incoming().requesterId == existing().requesterId
+        && incoming().recipientId == existing().recipientId
+        && incoming().requesterName == existing().requesterName
+        && incoming().requesterPhoto == existing().requesterPhoto
+        && incoming().requesterCode == existing().requesterCode
+        && incoming().recipientCode == existing().recipientCode
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && existing().status == 'pending'
+        && request.auth.uid == existing().recipientId
+        && incoming().status in ['accepted', 'declined']
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'recipientName', 'recipientPhoto', 'updatedAt'
+        ]);
+      allow delete: if isVerified()
+        && isValidId(friendshipId)
+        && request.auth.uid in existing().userIds;
+    }
+
+    match /channels/{channelId} {
+      allow get: if isSignedIn() && isValidId(channelId) && request.auth.uid in existing().participantIds;
+      allow list: if isSignedIn() && request.auth.uid in resource.data.participantIds;
+      allow create: if isVerified()
+        && isValidId(channelId)
+        && isValidChannel(incoming())
+        && incoming().id == channelId
+        && incoming().creatorId == request.auth.uid
+        && incoming().exercises.size() == 1
+        && incoming().restDays.size() == 0
+        && incoming().status == 'pending'
+        && incoming().streak == 0
+        && incoming().bestStreak == 0
+        && incoming().totalCompletedPeriods == 0
+        && incoming().creatorDonePeriod == ''
+        && incoming().friendDonePeriod == ''
+        && incoming().streakCreditedPeriod == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(incoming().friendId));
+      allow update: if isVerified()
+        && isValidId(channelId)
+        && isValidChannel(incoming())
+        && incoming().id == existing().id
+        && incoming().creatorId == existing().creatorId
+        && incoming().friendId == existing().friendId
+        && incoming().participantIds == existing().participantIds
+        && incoming().timezone == existing().timezone
+        && incoming().frequency == existing().frequency
+        && ((!('customIntervalDays' in existing()) && !('customIntervalDays' in incoming())) || (incoming().customIntervalDays == existing().customIntervalDays))
+        && incoming().restDays == existing().restDays
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Friend accepts or declines a pending channel
+          (
+            existing().status == 'pending'
+            && request.auth.uid == existing().friendId
+            && incoming().status in ['active', 'declined']
+            && incoming().streak == existing().streak
+            && incoming().bestStreak == existing().bestStreak
+            && incoming().exercises == existing().exercises
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'anchorDate', 'currentPeriodKey', 'currentPeriodDueDate',
+              'friendName', 'friendPhoto', 'updatedAt'
+            ])
+          )
+          // Action 2: Creator logs progress on active channel
+          || (
+            existing().status == 'active'
+            && request.auth.uid == existing().creatorId
+            && incoming().status == 'active'
+            && incoming().exercises == existing().exercises
+            && (
+              (incoming().streak == existing().streak && incoming().streakCreditedPeriod == existing().streakCreditedPeriod && incoming().totalCompletedPeriods == existing().totalCompletedPeriods && incoming().bestStreak == existing().bestStreak)
+              || (
+                existing().streakCreditedPeriod != existing().currentPeriodKey
+                && incoming().creatorDonePeriod == existing().currentPeriodKey
+                && incoming().friendDonePeriod == existing().currentPeriodKey
+                && incoming().streakCreditedPeriod == existing().currentPeriodKey
+                && incoming().streak == existing().streak + 1
+                && incoming().totalCompletedPeriods == existing().totalCompletedPeriods + 1
+                && incoming().bestStreak == (incoming().streak > existing().bestStreak ? incoming().streak : existing().bestStreak)
+              )
+            )
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'creatorProgressPeriod', 'creatorCompletedExercises', 'creatorDonePeriod',
+              'streak', 'bestStreak', 'streakCreditedPeriod', 'totalCompletedPeriods', 'updatedAt'
+            ])
+          )
+          // Action 3: Friend logs progress on active channel
+          || (
+            existing().status == 'active'
+            && request.auth.uid == existing().friendId
+            && incoming().status == 'active'
+            && incoming().exercises == existing().exercises
+            && (
+              (incoming().streak == existing().streak && incoming().streakCreditedPeriod == existing().streakCreditedPeriod && incoming().totalCompletedPeriods == existing().totalCompletedPeriods && incoming().bestStreak == existing().bestStreak)
+              || (
+                existing().streakCreditedPeriod != existing().currentPeriodKey
+                && incoming().creatorDonePeriod == existing().currentPeriodKey
+                && incoming().friendDonePeriod == existing().currentPeriodKey
+                && incoming().streakCreditedPeriod == existing().currentPeriodKey
+                && incoming().streak == existing().streak + 1
+                && incoming().totalCompletedPeriods == existing().totalCompletedPeriods + 1
+                && incoming().bestStreak == (incoming().streak > existing().bestStreak ? incoming().streak : existing().bestStreak)
+              )
+            )
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'friendProgressPeriod', 'friendCompletedExercises', 'friendDonePeriod',
+              'streak', 'bestStreak', 'streakCreditedPeriod', 'totalCompletedPeriods', 'updatedAt'
+            ])
+          )
+          // Action 4: Period rollover evaluation by either participant
+          || (
+            existing().status == 'active'
+            && request.auth.uid in existing().participantIds
+            && incoming().status == 'active'
+            && incoming().currentPeriodKey != existing().currentPeriodKey
+            && incoming().lastEvaluatedPeriodKey == existing().currentPeriodKey
+            && (
+              (existing().streakCreditedPeriod == existing().currentPeriodKey && incoming().streak == existing().streak)
+              || (existing().streakCreditedPeriod != existing().currentPeriodKey && incoming().streak == 0 && incoming().exercises == existing().exercises)
+            )
+            && incoming().bestStreak == existing().bestStreak
+            && incoming().totalCompletedPeriods == existing().totalCompletedPeriods
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'currentPeriodKey', 'currentPeriodDueDate', 'lastEvaluatedPeriodKey',
+              'exercises', 'streak', 'creatorProgressPeriod', 'friendProgressPeriod',
+              'creatorCompletedExercises', 'friendCompletedExercises',
+              'creatorDonePeriod', 'friendDonePeriod', 'updatedAt'
+            ])
+          )
+          // Action 5: Pause, resume, or archive channel
+          || (
+            existing().status in ['active', 'paused']
+            && request.auth.uid in existing().participantIds
+            && incoming().status in ['active', 'paused', 'archived']
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerified()
+        && isValidId(channelId)
+        && request.auth.uid in existing().participantIds
+        && existing().status in ['pending', 'declined', 'archived'];
+
+      match /logs/{logId} {
+        allow get: if isSignedIn()
+          && isValidId(channelId)
+          && isValidId(logId)
+          && request.auth.uid in get(/databases/$(database)/documents/channels/$(channelId)).data.participantIds;
+        allow list: if isSignedIn()
+          && isValidId(channelId)
+          && request.auth.uid in get(/databases/$(database)/documents/channels/$(channelId)).data.participantIds;
+        allow create: if isVerified()
+          && isValidId(channelId)
+          && isValidId(logId)
+          && isValidChannelLog(incoming())
+          && incoming().id == logId
+          && incoming().channelId == channelId
+          && incoming().userId == request.auth.uid
+          && incoming().createdAt == request.time
+          && request.auth.uid in get(/databases/$(database)/documents/channels/$(channelId)).data.participantIds;
+        allow update, delete: if false;
+      }
+    }
+
+    match /collage/{photoId} {
+      allow get: if isSignedIn() && isValidId(photoId) && request.auth.uid in existing().visibleTo;
+      allow list: if isSignedIn() && request.auth.uid in resource.data.visibleTo;
+      allow create: if isVerified()
+        && isValidId(photoId)
+        && isValidCollage(incoming())
+        && incoming().id == photoId
+        && incoming().ownerId == request.auth.uid
+        && request.auth.uid in incoming().visibleTo
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerified() && isValidId(photoId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /activity/{itemId} {
+      allow get: if isSignedIn() && isValidId(itemId) && request.auth.uid in existing().visibleTo;
+      allow list: if isSignedIn() && request.auth.uid in resource.data.visibleTo;
+      allow create: if isVerified()
+        && isValidId(itemId)
+        && isValidActivity(incoming())
+        && incoming().id == itemId
+        && incoming().ownerId == request.auth.uid
+        && request.auth.uid in incoming().visibleTo
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerified() && isValidId(itemId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /workouts/{workoutId} {
+      allow get: if isSignedIn() && isValidId(workoutId) && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(workoutId)
+        && isValidWorkout(incoming())
+        && incoming().id == workoutId
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerified() && isValidId(workoutId) && existing().userId == request.auth.uid;
+    }
+  }
+}

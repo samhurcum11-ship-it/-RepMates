@@ -1,0 +1,6 @@
+{
+  "name": "RepPact",
+  "description": "Bold dark workout accountability app with friend challenge channels, dual streaks, live MediaPipe AI rep counting, shared video sets, and workout collages.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,329 @@
+import type { Channel, ChannelExerciseConfig, ChannelFrequency } from '../types';
+
+export const FREQUENCY_LABELS: Record<ChannelFrequency, string> = {
+  daily: 'Daily',
+  every_2_days: 'Every 2 Days',
+  weekly: 'Weekly',
+  monthly: 'Monthly',
+  custom: 'Custom',
+};
+
+export function formatFrequencyLabel(
+  frequency: ChannelFrequency,
+  customIntervalDays?: number,
+): string {
+  if (frequency === 'custom') {
+    const days = Math.max(1, customIntervalDays || 1);
+    return days === 1 ? 'Daily (Custom)' : `Every ${days} Days`;
+  }
+  return FREQUENCY_LABELS[frequency];
+}
+
+export function getBrowserTimezone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  } catch {
+    return 'UTC';
+  }
+}
+
+export function isValidTimezone(tz: string): boolean {
+  try {
+    Intl.DateTimeFormat(undefined, { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Returns YYYY-MM-DD in the given IANA timezone.
+ */
+export function getDateKeyInTz(date: Date, timezone: string): string {
+  const safeTz = isValidTimezone(timezone) ? timezone : 'UTC';
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: safeTz,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(date);
+  const y = parts.find((p) => p.type === 'year')?.value ?? '1970';
+  const m = parts.find((p) => p.type === 'month')?.value ?? '01';
+  const d = parts.find((p) => p.type === 'day')?.value ?? '01';
+  return `${y}-${m}-${d}`;
+}
+
+export function addDaysToDateKey(dateKey: string, days: number): string {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + days));
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
+export function addMonthsToDateKey(dateKey: string, months: number): string {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  const target = new Date(Date.UTC(y, m - 1 + months, 1));
+  const lastDay = new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 0)).getUTCDate();
+  const clampedDay = Math.min(d, lastDay);
+  const yy = target.getUTCFullYear();
+  const mm = String(target.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(clampedDay).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
+export function computeDueDateFromStart(
+  periodKey: string,
+  frequency: ChannelFrequency,
+  customIntervalDays?: number,
+): string {
+  if (frequency === 'daily') {
+    return periodKey;
+  }
+  if (frequency === 'every_2_days') {
+    return addDaysToDateKey(periodKey, 1);
+  }
+  if (frequency === 'weekly') {
+    return addDaysToDateKey(periodKey, 6);
+  }
+  if (frequency === 'custom') {
+    const days = Math.max(1, Math.min(365, Math.round(customIntervalDays || 1)));
+    return addDaysToDateKey(periodKey, days - 1);
+  }
+  // Monthly: ends day before next month's anchor date
+  return addDaysToDateKey(addMonthsToDateKey(periodKey, 1), -1);
+}
+
+export function computeInitialPeriod(
+  timezone: string,
+  frequency: ChannelFrequency,
+  customIntervalDays?: number,
+  now: Date = new Date(),
+): { anchorDate: string; periodKey: string; dueDate: string } {
+  const startKey = getDateKeyInTz(now, timezone);
+  const dueDate = computeDueDateFromStart(startKey, frequency, customIntervalDays);
+  return { anchorDate: startKey, periodKey: startKey, dueDate };
+}
+
+export function computeNextPeriod(
+  prevPeriodKey: string,
+  frequency: ChannelFrequency,
+  customIntervalDays?: number,
+): { periodKey: string; dueDate: string } {
+  let nextStart: string;
+  if (frequency === 'daily') {
+    nextStart = addDaysToDateKey(prevPeriodKey, 1);
+  } else if (frequency === 'every_2_days') {
+    nextStart = addDaysToDateKey(prevPeriodKey, 2);
+  } else if (frequency === 'weekly') {
+    nextStart = addDaysToDateKey(prevPeriodKey, 7);
+  } else if (frequency === 'custom') {
+    const days = Math.max(1, Math.min(365, Math.round(customIntervalDays || 1)));
+    nextStart = addDaysToDateKey(prevPeriodKey, days);
+  } else {
+    nextStart = addMonthsToDateKey(prevPeriodKey, 1);
+  }
+  return {
+    periodKey: nextStart,
+    dueDate: computeDueDateFromStart(nextStart, frequency, customIntervalDays),
+  };
+}
+
+/**
+ * Returns the UTC timestamp for the end of `dateKey` (23:59:59.999) in `timezone`.
+ */
+export function getEndOfDayTimestampInTz(dateKey: string, timezone: string): number {
+  const safeTz = isValidTimezone(timezone) ? timezone : 'UTC';
+  const nextDayKey = addDaysToDateKey(dateKey, 1);
+  const [y, m, d] = nextDayKey.split('-').map(Number);
+
+  // Iterative offset refinement handles DST transitions cleanly
+  let guess = Date.UTC(y, m - 1, d, 0, 0, 0);
+  for (let i = 0; i < 3; i++) {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: safeTz,
+      hour12: false,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    }).formatToParts(new Date(guess));
+
+    const py = Number(parts.find((p) => p.type === 'year')?.value ?? y);
+    const pm = Number(parts.find((p) => p.type === 'month')?.value ?? m);
+    const pd = Number(parts.find((p) => p.type === 'day')?.value ?? d);
+    let ph = Number(parts.find((p) => p.type === 'hour')?.value ?? 0);
+    if (ph === 24) ph = 0;
+    const pmin = Number(parts.find((p) => p.type === 'minute')?.value ?? 0);
+    const psec = Number(parts.find((p) => p.type === 'second')?.value ?? 0);
+
+    const renderedAsUtc = Date.UTC(py, pm - 1, pd, ph, pmin, psec);
+    const desiredAsUtc = Date.UTC(y, m - 1, d, 0, 0, 0);
+    guess += desiredAsUtc - renderedAsUtc;
+  }
+  return guess - 1;
+}
+
+function formatDurationMs(diff: number): string {
+  const totalSeconds = Math.max(0, Math.floor(diff / 1000));
+  const days = Math.floor(totalSeconds / 86400);
+  const hours = Math.floor((totalSeconds % 86400) / 3600);
+  const mins = Math.floor((totalSeconds % 3600) / 60);
+  const secs = totalSeconds % 60;
+
+  if (days >= 1) {
+    return `${days}d ${hours}h ${mins}m`;
+  }
+  if (hours > 0) {
+    return `${hours}h ${mins}m`;
+  }
+  if (mins > 0) {
+    return `${mins}m ${String(secs).padStart(2, '0')}s`;
+  }
+  return `${secs}s`;
+}
+
+export function formatTimeLeft(
+  dueDateKey: string,
+  timezone: string,
+  nowMs: number = Date.now(),
+): {
+  label: string;
+  isUrgent: boolean;
+  isExpired: boolean;
+  msLeft: number;
+} {
+  if (!dueDateKey) {
+    return { label: 'Not started', isUrgent: false, isExpired: false, msLeft: 0 };
+  }
+  const endMs = getEndOfDayTimestampInTz(dueDateKey, timezone);
+  const diff = endMs - nowMs;
+  if (diff <= 0) {
+    return { label: 'Ended', isUrgent: true, isExpired: true, msLeft: 0 };
+  }
+  const hoursLeft = diff / 3_600_000;
+  return {
+    label: `${formatDurationMs(diff)} left`,
+    isUrgent: hoursLeft < 4,
+    isExpired: false,
+    msLeft: diff,
+  };
+}
+
+/**
+ * Countdown until the next period starts (1ms after currentPeriodDueDate ends in creator's timezone).
+ */
+export function formatNextPeriodCountdown(
+  dueDateKey: string,
+  timezone: string,
+  nowMs: number = Date.now(),
+): {
+  label: string;
+  nextStartDateKey: string;
+  msUntilNext: number;
+} {
+  if (!dueDateKey) {
+    return { label: 'Not started', nextStartDateKey: '', msUntilNext: 0 };
+  }
+  const nextStartDateKey = addDaysToDateKey(dueDateKey, 1);
+  const nextStartMs = getEndOfDayTimestampInTz(dueDateKey, timezone) + 1;
+  const diff = nextStartMs - nowMs;
+  if (diff <= 0) {
+    return { label: 'Starting now', nextStartDateKey, msUntilNext: 0 };
+  }
+  return {
+    label: `Next period in ${formatDurationMs(diff)}`,
+    nextStartDateKey,
+    msUntilNext: diff,
+  };
+}
+
+export function formatDateShort(dateKey: string): string {
+  if (!dateKey) return '';
+  const [y, m, d] = dateKey.split('-').map(Number);
+  return new Intl.DateTimeFormat('en-US', {
+    month: 'short',
+    day: 'numeric',
+    timeZone: 'UTC',
+  }).format(new Date(Date.UTC(y, m - 1, d)));
+}
+
+export interface ChannelRolloverPatch {
+  currentPeriodKey: string;
+  currentPeriodDueDate: string;
+  lastEvaluatedPeriodKey: string;
+  exercises: ChannelExerciseConfig[];
+  streak: number;
+  creatorProgressPeriod: string;
+  friendProgressPeriod: string;
+  creatorCompletedExercises: string[];
+  friendCompletedExercises: string[];
+  creatorDonePeriod: string;
+  friendDonePeriod: string;
+}
+
+/**
+ * Evaluates whether an active channel's current period has expired in the creator's timezone.
+ * If BOTH finished the period, streak stays intact and reps increase by increment (capped at maxReps).
+ * If EITHER missed, streak resets to 0 and rep targets STAY THE SAME.
+ */
+export function evaluateChannelRollover(
+  channel: Channel,
+  now: Date = new Date(),
+): ChannelRolloverPatch | null {
+  if (channel.status !== 'active' || !channel.currentPeriodKey || !channel.currentPeriodDueDate) {
+    return null;
+  }
+  const todayInCreatorTz = getDateKeyInTz(now, channel.timezone);
+  if (todayInCreatorTz <= channel.currentPeriodDueDate) {
+    return null;
+  }
+
+  const bothFinishedPrev = channel.streakCreditedPeriod === channel.currentPeriodKey;
+  const nextStreak = bothFinishedPrev ? channel.streak : 0;
+  const nextExercises: ChannelExerciseConfig[] = channel.exercises.map((ex) => {
+    if (!bothFinishedPrev) {
+      return { ...ex }; // Rep target stays the same when missed
+    }
+    const nextReps = ex.currentReps + ex.increment;
+    return {
+      ...ex,
+      currentReps: Math.max(1, nextReps),
+    };
+  });
+
+  // Advance to the next active period that is not already in the past
+  let nextPeriod = computeNextPeriod(
+    channel.currentPeriodKey,
+    channel.frequency,
+    channel.customIntervalDays,
+  );
+  let missedExtraPeriod = false;
+  let guard = 0;
+  while (nextPeriod.dueDate < todayInCreatorTz && guard < 366) {
+    missedExtraPeriod = true;
+    nextPeriod = computeNextPeriod(
+      nextPeriod.periodKey,
+      channel.frequency,
+      channel.customIntervalDays,
+    );
+    guard += 1;
+  }
+
+  return {
+    currentPeriodKey: nextPeriod.periodKey,
+    currentPeriodDueDate: nextPeriod.dueDate,
+    lastEvaluatedPeriodKey: channel.currentPeriodKey,
+    exercises: nextExercises,
+    streak: missedExtraPeriod ? 0 : nextStreak,
+    creatorProgressPeriod: '',
+    friendProgressPeriod: '',
+    creatorCompletedExercises: [],
+    friendCompletedExercises: [],
+    creatorDonePeriod: '',
+    friendDonePeriod: '',
+  };
+}
