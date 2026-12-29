@@ -297,6 +297,28 @@ service cloud.firestore {
         && data.updatedAt == request.time;
     }
 
+    function isValidChannelUpdate(data) {
+      return data.keys().hasOnly([
+          'id', 'name', 'creatorId', 'friendId', 'participantIds',
+          'creatorName', 'creatorPhoto', 'friendName', 'friendPhoto',
+          'timezone', 'frequency', 'customIntervalDays', 'restDays', 'exercises', 'status',
+          'streak', 'bestStreak', 'anchorDate', 'currentPeriodKey',
+          'currentPeriodDueDate', 'lastEvaluatedPeriodKey', 'streakCreditedPeriod',
+          'creatorProgressPeriod', 'friendProgressPeriod',
+          'creatorCompletedExercises', 'friendCompletedExercises',
+          'creatorDonePeriod', 'friendDonePeriod', 'totalCompletedPeriods',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidChannelStatus(data.status)
+        && data.streak is int && data.streak >= 0 && data.streak <= 100000
+        && data.bestStreak is int && data.bestStreak >= 0 && data.bestStreak <= 100000
+        && data.totalCompletedPeriods is int && data.totalCompletedPeriods >= 0 && data.totalCompletedPeriods <= 100000
+        && data.exercises is list && data.exercises.size() >= 1 && data.exercises.size() <= 8
+        && data.creatorCompletedExercises is list && data.creatorCompletedExercises.size() <= 8
+        && data.friendCompletedExercises is list && data.friendCompletedExercises.size() <= 8
+        && data.updatedAt == request.time;
+    }
+
     function isValidChannelLog(data) {
       return data.keys().hasAll([
           'id', 'channelId', 'userId', 'userName', 'exercise',
@@ -511,7 +533,7 @@ service cloud.firestore {
         && exists(/databases/$(database)/documents/users/$(incoming().friendId));
       allow update: if isVerified()
         && isValidId(channelId)
-        && isValidChannel(incoming())
+        && isValidChannelUpdate(incoming())
         && incoming().id == existing().id
         && incoming().creatorId == existing().creatorId
         && incoming().friendId == existing().friendId
@@ -521,16 +543,17 @@ service cloud.firestore {
         && ((!existing().keys().hasAny(['customIntervalDays']) && !incoming().keys().hasAny(['customIntervalDays'])) || (incoming().customIntervalDays == existing().customIntervalDays))
         && incoming().restDays == existing().restDays
         && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
         && (
           // Action 1: Friend accepts or declines a pending channel
           (
             existing().status == 'pending'
             && request.auth.uid == existing().friendId
             && incoming().status in ['active', 'declined']
-            && incoming().streak == existing().streak
-            && incoming().bestStreak == existing().bestStreak
-            && incoming().exercises == existing().exercises
+            && incoming().friendName is string && incoming().friendName.size() >= 1 && incoming().friendName.size() <= 60
+            && isValidUrlOrEmpty(incoming().friendPhoto)
+            && isValidDateKeyOrEmpty(incoming().anchorDate)
+            && isValidDateKeyOrEmpty(incoming().currentPeriodKey)
+            && isValidDateKeyOrEmpty(incoming().currentPeriodDueDate)
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'status', 'anchorDate', 'currentPeriodKey', 'currentPeriodDueDate',
               'friendName', 'friendPhoto', 'updatedAt'
@@ -541,7 +564,6 @@ service cloud.firestore {
             existing().status == 'active'
             && request.auth.uid == existing().creatorId
             && incoming().status == 'active'
-            && incoming().exercises == existing().exercises
             && (
               (incoming().streak == existing().streak && incoming().streakCreditedPeriod == existing().streakCreditedPeriod && incoming().totalCompletedPeriods == existing().totalCompletedPeriods && incoming().bestStreak == existing().bestStreak)
               || (
@@ -564,7 +586,6 @@ service cloud.firestore {
             existing().status == 'active'
             && request.auth.uid == existing().friendId
             && incoming().status == 'active'
-            && incoming().exercises == existing().exercises
             && (
               (incoming().streak == existing().streak && incoming().streakCreditedPeriod == existing().streakCreditedPeriod && incoming().totalCompletedPeriods == existing().totalCompletedPeriods && incoming().bestStreak == existing().bestStreak)
               || (
