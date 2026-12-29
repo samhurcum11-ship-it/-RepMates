@@ -1,5 +1,5 @@
 import { Download, ExternalLink } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
 interface PWAInstallButtonProps {
@@ -11,6 +11,12 @@ export function PWAInstallButton({ compact = false, className = '' }: PWAInstall
   const { isInstallable, isInstalled, isInIframe, isIOS, guide, install } = usePWAInstall();
   const [busy, setBusy] = useState(false);
   const [hint, setHint] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isInstallable) {
+      setHint(null);
+    }
+  }, [isInstallable]);
 
   if (isInstalled) {
     return null;
@@ -39,7 +45,7 @@ export function PWAInstallButton({ compact = false, className = '' }: PWAInstall
     } else if (guide.device === 'mac' && guide.browser === 'safari') {
       setHint('Click File → Add to Dock to install.');
     } else if (!isInIframe) {
-      setHint('Use your browser menu (⋮) → Install RepMates.');
+      setHint('Use the install icon in your address bar (or ⋮ → Install RepMates).');
     }
   };
 

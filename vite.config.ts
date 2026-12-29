@@ -13,6 +13,7 @@ export default defineConfig(() => {
       VitePWA({
         registerType: 'autoUpdate',
         injectRegister: null,
+        useCredentials: true,
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: '/',
@@ -48,9 +49,10 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          inlineWorkboxRuntime: true,
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          navigateFallbackDenylist: [/^\/api\//],
+          navigateFallbackDenylist: [/^\/api\//, /^\/sw\.js$/, /^\/workbox-.*\.js$/, /^\/manifest\.webmanifest$/],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -87,6 +89,27 @@ export default defineConfig(() => {
           type: 'classic',
         },
       }),
+      // Serve dev-dist service worker & Workbox helper files with JS MIME type in dev mode
+      // so Chrome can activate the SW and fire beforeinstallprompt on the preview server.
+      {
+        name: 'serve-pwa-dev-sw-assets',
+        apply: 'serve',
+        configureServer(server) {
+          server.middlewares.use((req, res, next) => {
+            const reqPath = (req.url || '').split('?')[0];
+            if (reqPath === '/sw.js' || /^\/workbox-[a-zA-Z0-9_-]+\.js$/.test(reqPath)) {
+              const filePath = path.resolve(__dirname, 'dev-dist', reqPath.slice(1));
+              if (fs.existsSync(filePath)) {
+                res.setHeader('Content-Type', 'text/javascript; charset=utf-8');
+                res.setHeader('Cache-Control', 'no-cache');
+                res.end(fs.readFileSync(filePath));
+                return;
+              }
+            }
+            next();
+          });
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.

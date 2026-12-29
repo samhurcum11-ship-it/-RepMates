@@ -10,6 +10,20 @@
     <meta name="apple-mobile-web-app-title" content="RepMates" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <script>
+      window.__repmatesInstallPrompt = null;
+      window.__repmatesAppInstalled = false;
+      window.addEventListener('beforeinstallprompt', function (e) {
+        e.preventDefault();
+        window.__repmatesInstallPrompt = e;
+        window.dispatchEvent(new CustomEvent('repmates:install-ready'));
+      });
+      window.addEventListener('appinstalled', function () {
+        window.__repmatesAppInstalled = true;
+        window.__repmatesInstallPrompt = null;
+        window.dispatchEvent(new CustomEvent('repmates:app-installed'));
+      });
+    </script>
     <title>RepMates — Shared Workout Challenges & AI Rep Counter</title>
     <meta
       name="description"

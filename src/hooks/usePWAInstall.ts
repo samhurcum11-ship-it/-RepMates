@@ -27,9 +27,16 @@ export interface InstallGuideInfo {
   steps: string[];
 }
 
+declare global {
+  interface Window {
+    __repmatesInstallPrompt?: BeforeInstallPromptEvent | null;
+    __repmatesAppInstalled?: boolean;
+  }
+}
+
 // ---------------------------------------------------------------------------
-// Global singleton so beforeinstallprompt is captured ONCE at script load,
-// even before React components (like InstallGuideModal) mount.
+// Global singleton synced with the byte-0 listener in index.html so
+// beforeinstallprompt is NEVER missed while the app bundle is loading.
 // ---------------------------------------------------------------------------
 let sharedDeferredPrompt: BeforeInstallPromptEvent | null = null;
 let sharedIsInstalled = false;
@@ -63,28 +70,47 @@ function ensureGlobalListeners() {
   if (typeof window === 'undefined' || initializedGlobalListeners) return;
   initializedGlobalListeners = true;
 
-  sharedIsInstalled = checkIsStandalone();
+  sharedIsInstalled = Boolean(window.__repmatesAppInstalled) || checkIsStandalone();
+  if (window.__repmatesInstallPrompt) {
+    sharedDeferredPrompt = window.__repmatesInstallPrompt;
+  }
 
   const mq = window.matchMedia('(display-mode: standalone)');
   mq.addEventListener?.('change', (e: MediaQueryListEvent) => {
     if (e.matches) {
       sharedIsInstalled = true;
       sharedDeferredPrompt = null;
+      window.__repmatesInstallPrompt = null;
       notifyListeners();
     }
   });
 
-  window.addEventListener('beforeinstallprompt', (e: Event) => {
+  const handlePrompt = (e: Event) => {
     e.preventDefault();
     sharedDeferredPrompt = e as BeforeInstallPromptEvent;
+    window.__repmatesInstallPrompt = sharedDeferredPrompt;
     notifyListeners();
-  });
+  };
 
-  window.addEventListener('appinstalled', () => {
+  const handleEarlyReady = () => {
+    if (window.__repmatesInstallPrompt) {
+      sharedDeferredPrompt = window.__repmatesInstallPrompt;
+      notifyListeners();
+    }
+  };
+
+  const handleInstalled = () => {
     sharedIsInstalled = true;
     sharedDeferredPrompt = null;
+    window.__repmatesAppInstalled = true;
+    window.__repmatesInstallPrompt = null;
     notifyListeners();
-  });
+  };
+
+  window.addEventListener('beforeinstallprompt', handlePrompt);
+  window.addEventListener('repmates:install-ready', handleEarlyReady);
+  window.addEventListener('appinstalled', handleInstalled);
+  window.addEventListener('repmates:app-installed', handleInstalled);
 }
 
 // Attach immediately on module import so early browser events are never missed.
@@ -265,16 +291,20 @@ export function usePWAInstall() {
       if (outcome === 'accepted') {
         sharedIsInstalled = true;
         sharedDeferredPrompt = null;
+        window.__repmatesAppInstalled = true;
+        window.__repmatesInstallPrompt = null;
         notifyListeners();
         return 'accepted';
       }
       // Browser consumes the prompt event after use — clear so we don't call a stale prompt twice.
       sharedDeferredPrompt = null;
+      window.__repmatesInstallPrompt = null;
       notifyListeners();
       return 'dismissed';
     } catch (err) {
       console.warn('Install prompt failed:', err);
       sharedDeferredPrompt = null;
+      window.__repmatesInstallPrompt = null;
       notifyListeners();
       return 'error';
     }
