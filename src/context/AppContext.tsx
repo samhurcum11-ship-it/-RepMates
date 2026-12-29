@@ -253,6 +253,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           const data = userSnap.data() as UserProfile;
           setProfile(data);
           writeCachedProfile(data);
+          // Ensure the user's friendCodes lookup doc exists so friends can always find them
+          if (data.friendCode && FRIEND_CODE_REGEX.test(data.friendCode)) {
+            const ownCodeRef = doc(db, 'friendCodes', data.friendCode);
+            getDoc(ownCodeRef)
+              .then((codeSnap) => {
+                if (!codeSnap.exists()) {
+                  return setDoc(ownCodeRef, {
+                    uid: user.uid,
+                    displayName: sanitizeDisplayName(data.displayName),
+                    photoURL: sanitizePhotoUrl(data.photoURL),
+                    createdAt: serverTimestamp(),
+                  });
+                }
+                return undefined;
+              })
+              .catch((codeErr) => {
+                console.warn('Could not verify own friendCode doc:', codeErr);
+              });
+          }
         } else {
           // Reserve a unique 8-character friend code
           let code = generateFriendCode();
@@ -638,14 +657,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
 
         const userIds = [uid, target.uid].sort();
+        const myCode = profile.friendCode;
+        if (!FRIEND_CODE_REGEX.test(myCode)) {
+          return {
+            ok: false,
+            message: 'Your friend code is still loading. Wait a moment and try again.',
+          };
+        }
+
         await setDoc(doc(db, 'friendships', fId), {
           id: fId,
           userIds,
           requesterId: uid,
           recipientId: target.uid,
-          requesterName: profile.displayName,
-          requesterPhoto: profile.photoURL,
-          requesterCode: profile.friendCode,
+          requesterName: sanitizeDisplayName(profile.displayName),
+          requesterPhoto: sanitizePhotoUrl(profile.photoURL),
+          requesterCode: myCode,
           recipientName: sanitizeDisplayName(target.displayName),
           recipientPhoto: sanitizePhotoUrl(target.photoURL),
           recipientCode: code,
@@ -657,10 +684,44 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         showToast(`Friend request sent to ${target.displayName}.`, 'success');
         return { ok: true, message: `Request sent to ${target.displayName}. Waiting for them to accept.` };
       } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, 'friendships');
+        const errCode =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code)
+            : '';
+        const errMsg = err instanceof Error ? err.message : String(err);
+        console.error('sendFriendRequestByCode failed:', { errCode, errMsg, err });
+
+        if (errMsg.toLowerCase().includes('quota exceeded')) {
+          return {
+            ok: false,
+            message: 'Daily database limit reached. Please try again tomorrow.',
+          };
+        }
+        if (errCode === 'permission-denied' || errMsg.includes('Missing or insufficient permissions')) {
+          if (firebaseUser && !firebaseUser.emailVerified) {
+            return {
+              ok: false,
+              message: 'Please sign in with Google (verified account required to send friend requests).',
+            };
+          }
+          return {
+            ok: false,
+            message: 'Permission denied while sending request. Refresh the app and try again.',
+          };
+        }
+        if (errCode === 'unavailable' || errMsg.toLowerCase().includes('offline')) {
+          return {
+            ok: false,
+            message: 'You appear to be offline. Check your connection and try again.',
+          };
+        }
+        return {
+          ok: false,
+          message: `Could not send request: ${errMsg}`,
+        };
       }
     },
-    [uid, profile, showToast],
+    [uid, profile, firebaseUser, showToast],
   );
 
   const respondToFriendship = useCallback(

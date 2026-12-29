@@ -46,12 +46,13 @@ export function FriendsPage({ onCreateChannelWithFriend }: FriendsPageProps) {
     try {
       if (typeof navigator.share === 'function') {
         await navigator.share({ title: 'RepMates Friend Code', text });
-      } else {
-        await handleCopyCode();
+        return;
       }
-    } catch {
-      // Cancelled
+    } catch (err) {
+      const name = err instanceof Error ? err.name : '';
+      if (name === 'AbortError') return;
     }
+    await handleCopyCode();
   };
 
   const handleAddFriend = async (e: React.FormEvent) => {
@@ -62,6 +63,10 @@ export function FriendsPage({ onCreateChannelWithFriend }: FriendsPageProps) {
       const res = await sendFriendRequestByCode(codeInput);
       setFeedback(res);
       if (res.ok) setCodeInput('');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not send friend request. Please try again.';
+      setFeedback({ ok: false, message: msg });
+      showToast(msg, 'error');
     } finally {
       setSubmitting(false);
     }
@@ -128,9 +133,13 @@ export function FriendsPage({ onCreateChannelWithFriend }: FriendsPageProps) {
             <input
               type="text"
               value={codeInput}
-              maxLength={8}
               onChange={(e) => {
-                setCodeInput(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''));
+                setCodeInput(
+                  e.target.value
+                    .toUpperCase()
+                    .replace(/[^A-Z0-9]/g, '')
+                    .slice(0, 8),
+                );
                 setFeedback(null);
               }}
               placeholder="e.g. RP7K2M9X"

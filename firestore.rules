@@ -399,7 +399,12 @@ service cloud.firestore {
     }
 
     match /friendships/{friendshipId} {
-      allow get: if isSignedIn() && isValidId(friendshipId) && request.auth.uid in existing().userIds;
+      allow get: if isSignedIn()
+        && isValidId(friendshipId)
+        && (
+          (resource == null && friendshipId.split('__').size() == 2 && request.auth.uid in friendshipId.split('__'))
+          || (resource != null && request.auth.uid in resource.data.userIds)
+        );
       allow list: if isSignedIn() && request.auth.uid in resource.data.userIds;
       allow create: if isVerified()
         && isValidId(friendshipId)
