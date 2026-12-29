@@ -123,15 +123,20 @@ export function ChannelsPage({ onOpenNewChannel }: ChannelsPageProps) {
       {/* Sent pending invites */}
       {outgoingPendingChannels.length > 0 && (
         <section className="space-y-3">
-          <h2 className="font-display text-2xl font-bold tracking-wide">Waiting on Friend</h2>
-          <div className="divide-y divide-[#252A33] bg-[#12151A] border border-[#252A33] rounded-2xl overflow-hidden">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-display text-2xl font-bold tracking-wide text-[#C8F135]">
+              Waiting on Friend ({outgoingPendingChannels.length})
+            </h2>
+            <span className="text-xs font-mono text-[#8F98A6]">Pending accept</span>
+          </div>
+          <div className="divide-y divide-[#252A33] bg-[#12151A] border border-[#C8F135]/35 rounded-2xl overflow-hidden">
             {outgoingPendingChannels.map((ch) => (
               <div key={ch.id} className="p-4 flex items-center gap-3">
                 <Avatar src={ch.friendPhoto} name={ch.friendName} size="md" />
                 <div className="min-w-0 flex-1">
                   <p className="text-sm font-semibold truncate">{ch.name}</p>
                   <p className="text-xs text-[#8F98A6] truncate">
-                    Waiting for {ch.friendName} · {getExerciseLabel(ch.exercises[0]?.exercise ?? 'push_ups')} · {formatFrequencyLabel(ch.frequency, ch.customIntervalDays)}
+                    Sent to {ch.friendName} · {getExerciseLabel(ch.exercises[0]?.exercise ?? 'push_ups')} · {formatFrequencyLabel(ch.frequency, ch.customIntervalDays)}
                   </p>
                 </div>
                 <button

@@ -762,36 +762,48 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const createChannel = useCallback(
     async (input: CreateChannelInput): Promise<Channel> => {
       if (!uid || !profile) {
-        throw new Error('Must be signed in to create a challenge.');
+        throw new Error('Sign in first to send a challenge.');
+      }
+      if (!input.friend?.uid || input.friend.uid === uid) {
+        throw new Error('Choose a valid friend to challenge.');
       }
       const id = createFirestoreId('ch');
       const single = input.exercise;
+      const safeStart = Number.isFinite(single.startReps) ? single.startReps : 10;
+      const safeInc = Number.isFinite(single.increment) ? single.increment : 0;
+      const startReps = Math.max(1, Math.min(500, Math.round(safeStart)));
+      const increment = Math.max(0, Math.min(200, Math.round(safeInc)));
+
       const exercises: ChannelExerciseConfig[] = [
         {
           exercise: single.exercise,
-          startReps: Math.max(1, Math.min(500, Math.round(single.startReps))),
-          currentReps: Math.max(1, Math.min(500, Math.round(single.startReps))),
-          increment: Math.max(0, Math.min(200, Math.round(single.increment))),
+          startReps,
+          currentReps: startReps,
+          increment,
           maxReps: 0,
         },
       ];
 
+      const rawCustomDays = Number.isFinite(input.customIntervalDays) ? input.customIntervalDays! : 1;
       const customDays =
         input.frequency === 'custom'
-          ? Math.max(1, Math.min(365, Math.round(input.customIntervalDays || 1)))
+          ? Math.max(1, Math.min(365, Math.round(rawCustomDays)))
           : undefined;
+
+      const cleanTimezone = (profile.timezone || getBrowserTimezone()).trim().slice(0, 64) || 'UTC';
+      const cleanName = input.name.trim().slice(0, 60) || 'Workout Challenge';
 
       const newChannel: Channel = {
         id,
-        name: input.name.trim().slice(0, 60) || 'Workout Challenge',
+        name: cleanName,
         creatorId: uid,
         friendId: input.friend.uid,
         participantIds: [uid, input.friend.uid].sort(),
-        creatorName: profile.displayName,
-        creatorPhoto: profile.photoURL,
+        creatorName: sanitizeDisplayName(profile.displayName),
+        creatorPhoto: sanitizePhotoUrl(profile.photoURL),
         friendName: sanitizeDisplayName(input.friend.displayName),
         friendPhoto: sanitizePhotoUrl(input.friend.photoURL),
-        timezone: profile.timezone || getBrowserTimezone(),
+        timezone: cleanTimezone,
         frequency: input.frequency,
         ...(customDays !== undefined ? { customIntervalDays: customDays } : {}),
         restDays: [],
@@ -820,13 +832,36 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
-        showToast(`Challenge invite sent to ${input.friend.displayName}.`, 'success');
+        showToast(
+          `Challenge sent to ${newChannel.friendName}! Find it under Waiting on Friend.`,
+          'success',
+        );
         return newChannel;
       } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, path);
+        const errCode =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code)
+            : '';
+        const errMsg = err instanceof Error ? err.message : String(err);
+        console.error('createChannel failed:', { errCode, errMsg, path, newChannel, err });
+
+        let readable = `Could not send challenge: ${errMsg}`;
+        if (errMsg.toLowerCase().includes('quota exceeded')) {
+          readable = 'Daily database limit reached. Please try again tomorrow.';
+        } else if (errCode === 'permission-denied' || errMsg.includes('Missing or insufficient permissions')) {
+          if (firebaseUser && !firebaseUser.emailVerified) {
+            readable = 'Please sign in with Google (verified account required to send challenges).';
+          } else {
+            readable = 'Permission denied sending challenge. Refresh both devices and try again.';
+          }
+        } else if (errCode === 'unavailable' || errMsg.toLowerCase().includes('offline')) {
+          readable = 'You appear to be offline. Check your connection and try again.';
+        }
+        showToast(readable, 'error');
+        throw new Error(readable);
       }
     },
-    [uid, profile, showToast],
+    [uid, profile, firebaseUser, showToast],
   );
 
   const respondToChannel = useCallback(
@@ -845,22 +880,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             anchorDate: initial.anchorDate,
             currentPeriodKey: initial.periodKey,
             currentPeriodDueDate: initial.dueDate,
-            friendName: profile.displayName,
-            friendPhoto: profile.photoURL,
+            friendName: sanitizeDisplayName(profile.displayName),
+            friendPhoto: sanitizePhotoUrl(profile.photoURL),
             updatedAt: serverTimestamp(),
           });
-          showToast(`"${channel.name}" is now live. Time to lock in.`, 'success');
+          showToast(`"${channel.name}" is now live. Check the Streak tab!`, 'success');
         } else {
           await updateDoc(doc(db, 'channels', channel.id), {
             status: 'declined',
-            friendName: profile.displayName,
-            friendPhoto: profile.photoURL,
+            friendName: sanitizeDisplayName(profile.displayName),
+            friendPhoto: sanitizePhotoUrl(profile.photoURL),
             updatedAt: serverTimestamp(),
           });
           showToast(`Declined "${channel.name}".`, 'info');
         }
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, path);
+        const errMsg = err instanceof Error ? err.message : String(err);
+        console.error('respondToChannel failed:', { path, err });
+        showToast(`Could not update challenge: ${errMsg}`, 'error');
       }
     },
     [uid, profile, showToast],

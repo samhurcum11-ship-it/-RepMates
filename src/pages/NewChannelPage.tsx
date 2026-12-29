@@ -54,7 +54,12 @@ export function NewChannelPage({
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  const selectedFriend = acceptedFriends.find((f) => f.uid === friendUid);
+  const effectiveFriendUid = acceptedFriends.some((f) => f.uid === friendUid)
+    ? friendUid
+    : defaultFriendUid && acceptedFriends.some((f) => f.uid === defaultFriendUid)
+      ? defaultFriendUid
+      : acceptedFriends[0]?.uid || '';
+  const selectedFriend = acceptedFriends.find((f) => f.uid === effectiveFriendUid);
   const selectedExerciseSpec = EXERCISE_LIST.find((e) => e.key === exercise)!;
 
   const handleSelectExercise = (key: ExerciseKey) => {
@@ -72,10 +77,16 @@ export function NewChannelPage({
       return;
     }
 
-    const cleanName = name.trim() || `${selectedExerciseSpec.label} with ${selectedFriend.displayName.split(' ')[0]}`;
-    const safeCustomDays = Math.max(1, Math.min(365, Math.round(customDays || 1)));
+    const firstWord = selectedFriend.displayName.trim().split(/\s+/)[0] || 'Friend';
+    const cleanName = name.trim() || `${selectedExerciseSpec.label} with ${firstWord}`;
+    const safeStart = Number.isFinite(startReps) ? startReps : DEFAULT_START_REPS[exercise];
+    const safeInc = Number.isFinite(increment) ? increment : 0;
+    const safeCustomDays = Math.max(
+      1,
+      Math.min(365, Math.round(Number.isFinite(customDays) && customDays > 0 ? customDays : 1)),
+    );
 
-    if (frequency === 'custom' && (customDays < 1 || customDays > 365)) {
+    if (frequency === 'custom' && (!Number.isFinite(customDays) || customDays < 1 || customDays > 365)) {
       setError('Enter a custom repeat interval between 1 and 365 days.');
       return;
     }
@@ -91,8 +102,8 @@ export function NewChannelPage({
         },
         exercise: {
           exercise,
-          startReps: Math.max(1, Math.min(500, Math.round(startReps))),
-          increment: Math.max(0, Math.min(200, Math.round(increment))),
+          startReps: Math.max(1, Math.min(500, Math.round(safeStart))),
+          increment: Math.max(0, Math.min(200, Math.round(safeInc))),
           maxReps: 0,
         },
         frequency,
@@ -168,7 +179,7 @@ export function NewChannelPage({
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {acceptedFriends.map((f) => {
-                const selected = friendUid === f.uid;
+                const selected = effectiveFriendUid === f.uid;
                 return (
                   <button
                     key={f.uid}
@@ -322,7 +333,11 @@ export function NewChannelPage({
           </div>
         </section>
 
-        {error && <p className="text-sm font-semibold text-[#FF7A3D]">{error}</p>}
+        {error && (
+          <div className="bg-[#FF5A1F]/12 border border-[#FF5A1F]/50 rounded-2xl px-4 py-3 text-sm font-semibold text-[#FF7A3D]">
+            {error}
+          </div>
+        )}
 
         <div className="flex items-center gap-3">
           <button
