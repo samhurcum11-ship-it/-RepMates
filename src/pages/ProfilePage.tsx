@@ -1,7 +1,9 @@
-import { Award, Check, Copy, Flame, Loader2, LogOut, Trophy } from 'lucide-react';
+import { Award, Check, CheckCircle2, Copy, Flame, Loader2, Lock, LogOut, Smartphone, Trophy } from 'lucide-react';
 import { useState } from 'react';
 import { Avatar } from '../components/Avatar';
+import { PWAInstallButton } from '../components/PWAInstallBanner';
 import { useApp } from '../context/AppContext';
+import { usePWAInstall } from '../hooks/usePWAInstall';
 import { EXERCISE_LIST, getExerciseLabel } from '../lib/exercises';
 import { BADGE_DEFS } from '../lib/motivation';
 import { formatDateShort, getBrowserTimezone } from '../lib/periods';
@@ -22,8 +24,13 @@ const COMMON_TIMEZONES = [
   'Pacific/Auckland',
 ];
 
-export function ProfilePage() {
-  const { profile, workouts, updateProfileSettings, signOutUser, showToast } = useApp();
+interface ProfilePageProps {
+  onOpenPasswordSetup?: () => void;
+}
+
+export function ProfilePage({ onOpenPasswordSetup }: ProfilePageProps) {
+  const { profile, workouts, hasPasswordProvider, updateProfileSettings, signOutUser, showToast } = useApp();
+  const { isInstalled, guide } = usePWAInstall();
 
   const [displayName, setDisplayName] = useState(profile?.displayName ?? '');
   const [timezone, setTimezone] = useState(profile?.timezone ?? getBrowserTimezone());
@@ -211,6 +218,60 @@ export function ProfilePage() {
             </button>
           </div>
         </form>
+      </section>
+
+      {/* App & Security */}
+      <section className="bg-[#12151A] border border-[#252A33] rounded-3xl p-5 space-y-4">
+        <h2 className="font-display text-2xl font-bold tracking-wide">App & Security</h2>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="bg-[#090A0C] border border-[#252A33] rounded-2xl p-4 space-y-3">
+            <div className="flex items-center gap-2 text-sm font-semibold text-[#F4F6F8]">
+              <Smartphone className="w-4 h-4 text-[#C8F135]" />
+              <span>{isInstalled ? 'Installed on this device' : `Install on ${guide.deviceLabel}`}</span>
+            </div>
+            {isInstalled ? (
+              <p className="text-xs text-[#8F98A6] flex items-start gap-1.5 leading-relaxed">
+                <CheckCircle2 className="w-3.5 h-3.5 text-[#C8F135] shrink-0 mt-0.5" />
+                RepMates stays signed in as long as it remains installed on your {guide.deviceLabel}.
+              </p>
+            ) : (
+              <>
+                <p className="text-xs text-[#8F98A6] leading-relaxed">
+                  Install RepMates on your {guide.deviceLabel} so you stay logged in every time you open it.
+                </p>
+                <PWAInstallButton />
+              </>
+            )}
+          </div>
+
+          <div className="bg-[#090A0C] border border-[#252A33] rounded-2xl p-4 space-y-3">
+            <div className="flex items-center gap-2 text-sm font-semibold text-[#F4F6F8]">
+              <Lock className="w-4 h-4 text-[#FF7A3D]" />
+              <span>Account Password</span>
+            </div>
+            {hasPasswordProvider ? (
+              <p className="text-xs text-[#8F98A6] flex items-start gap-1.5 leading-relaxed">
+                <CheckCircle2 className="w-3.5 h-3.5 text-[#C8F135] shrink-0 mt-0.5" />
+                Password is linked to your account via Firebase Auth. You stay signed in until you sign out or uninstall the app.
+              </p>
+            ) : (
+              <>
+                <p className="text-xs text-[#8F98A6] leading-relaxed">
+                  No password linked yet. Finish creating one so you can sign back in after reinstalling.
+                </p>
+                {onOpenPasswordSetup && (
+                  <button
+                    type="button"
+                    onClick={onOpenPasswordSetup}
+                    className="min-h-[44px] px-4 rounded-xl bg-[#191D24] border border-[#FF5A1F]/50 hover:bg-[#FF5A1F] text-[#FF7A3D] hover:text-white text-xs font-bold cursor-pointer transition-colors"
+                  >
+                    Set Password
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        </div>
       </section>
 
       {/* Recent workouts */}

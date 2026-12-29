@@ -1,9 +1,13 @@
 import { initializeApp } from 'firebase/app';
 import {
   browserLocalPersistence,
+  EmailAuthProvider,
   getAuth,
   GoogleAuthProvider,
+  indexedDBLocalPersistence,
+  linkWithCredential,
   setPersistence,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
 } from 'firebase/auth';
@@ -13,9 +17,11 @@ import firebaseConfig from '../../firebase-applet-config.json';
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
-void setPersistence(auth, browserLocalPersistence).catch((err) => {
-  console.warn('Could not set local auth persistence:', err);
-});
+void setPersistence(auth, indexedDBLocalPersistence)
+  .catch(() => setPersistence(auth, browserLocalPersistence))
+  .catch((err) => {
+    console.warn('Could not set persistent auth storage:', err);
+  });
 export const googleProvider = new GoogleAuthProvider();
 
 export enum OperationType {
@@ -71,7 +77,29 @@ export function handleFirestoreError(
 }
 
 export async function signInWithGoogle(): Promise<void> {
+  await setPersistence(auth, indexedDBLocalPersistence).catch(() =>
+    setPersistence(auth, browserLocalPersistence),
+  );
   await signInWithPopup(auth, googleProvider);
+}
+
+export async function linkPasswordToAccount(password: string): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.email) {
+    throw new Error('Sign in with Google first to set your password.');
+  }
+  if (user.providerData.some((p) => p.providerId === 'password')) {
+    return;
+  }
+  const credential = EmailAuthProvider.credential(user.email, password);
+  await linkWithCredential(user, credential);
+}
+
+export async function signInWithEmailPassword(email: string, password: string): Promise<void> {
+  await setPersistence(auth, indexedDBLocalPersistence).catch(() =>
+    setPersistence(auth, browserLocalPersistence),
+  );
+  await signInWithEmailAndPassword(auth, email.trim(), password);
 }
 
 export async function logOut(): Promise<void> {

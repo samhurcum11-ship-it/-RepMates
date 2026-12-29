@@ -2,9 +2,12 @@ import { Activity, Flame, Home, Loader2, PlusCircle, Users, X } from 'lucide-rea
 import { useState } from 'react';
 import { Avatar } from './components/Avatar';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { InstallGuideModal, PWAInstallButton } from './components/PWAInstallBanner';
 import { WorkoutRecorderModal } from './components/WorkoutRecorderModal';
 import { WorkoutSummaryModal } from './components/WorkoutSummaryModal';
 import { AppProvider, useApp } from './context/AppContext';
+import { usePWAInstall } from './hooks/usePWAInstall';
 import { ActivityPage } from './pages/ActivityPage';
 import { ChallengesPage } from './pages/ChallengesPage';
 import { ChannelsPage } from './pages/ChannelsPage';
@@ -13,7 +16,10 @@ import { HomePage } from './pages/HomePage';
 import { LoginPage } from './pages/LoginPage';
 import { NewChannelPage } from './pages/NewChannelPage';
 import { ProfilePage } from './pages/ProfilePage';
+import { SetupPasswordPage } from './pages/SetupPasswordPage';
 import type { AppPage, ExerciseKey, SharedSetTarget, WorkoutSummaryResult } from './types';
+
+const INSTALL_PROMPT_SESSION_KEY = 'repmates_install_prompted_v1';
 
 const NAV_ITEMS: Array<{ key: AppPage; label: string; icon: typeof Home }> = [
   { key: 'home', label: 'Home', icon: Home },
@@ -29,11 +35,14 @@ function AppShell() {
     firebaseUser,
     profile,
     profileLoading,
+    hasPasswordProvider,
     incomingFriendRequests,
     incomingChannels,
     toast,
     clearToast,
   } = useApp();
+
+  const { isInstalled } = usePWAInstall();
 
   const [page, setPage] = useState<AppPage>('home');
   const [channelDefaultFriend, setChannelDefaultFriend] = useState<string | undefined>(undefined);
@@ -42,6 +51,56 @@ function AppShell() {
     targets: SharedSetTarget[];
   } | null>(null);
   const [workoutSummary, setWorkoutSummary] = useState<WorkoutSummaryResult | null>(null);
+  const [passwordSetupDeferred, setPasswordSetupDeferred] = useState(false);
+  const [showInstallModal, setShowInstallModal] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return window.sessionStorage.getItem(INSTALL_PROMPT_SESSION_KEY) !== '1';
+    } catch {
+      return true;
+    }
+  });
+
+  const isPasswordDeferredForUser = (() => {
+    if (passwordSetupDeferred) return true;
+    if (!firebaseUser) return false;
+    try {
+      return window.localStorage.getItem(`repmates_skip_pw_${firebaseUser.uid}`) === '1';
+    } catch {
+      return false;
+    }
+  })();
+
+  const deferPasswordSetup = () => {
+    setPasswordSetupDeferred(true);
+    if (firebaseUser) {
+      try {
+        window.localStorage.setItem(`repmates_skip_pw_${firebaseUser.uid}`, '1');
+      } catch {
+        // Ignore storage errors
+      }
+    }
+  };
+
+  const openPasswordSetup = () => {
+    setPasswordSetupDeferred(false);
+    if (firebaseUser) {
+      try {
+        window.localStorage.removeItem(`repmates_skip_pw_${firebaseUser.uid}`);
+      } catch {
+        // Ignore storage errors
+      }
+    }
+  };
+
+  const dismissInstallModal = () => {
+    setShowInstallModal(false);
+    try {
+      window.sessionStorage.setItem(INSTALL_PROMPT_SESSION_KEY, '1');
+    } catch {
+      // Ignore storage errors
+    }
+  };
 
   if (!authReady || profileLoading) {
     return (
@@ -53,7 +112,30 @@ function AppShell() {
   }
 
   if (!firebaseUser) {
-    return <LoginPage />;
+    return (
+      <>
+        <LoginPage />
+        {!isInstalled && showInstallModal && (
+          <InstallGuideModal
+            onClose={dismissInstallModal}
+            continueLabel="Continue in browser & sign in"
+          />
+        )}
+        <OfflineIndicator />
+      </>
+    );
+  }
+
+  if (!hasPasswordProvider && !isPasswordDeferredForUser) {
+    return (
+      <>
+        <SetupPasswordPage
+          onComplete={openPasswordSetup}
+          onDeferWhenDisabled={deferPasswordSetup}
+        />
+        <OfflineIndicator />
+      </>
+    );
   }
 
   const openNewChannel = (friendUid?: string) => {
@@ -112,19 +194,22 @@ function AppShell() {
             })}
           </nav>
 
-          <button
-            type="button"
-            onClick={() => setPage('profile')}
-            aria-label="Open profile"
-            className={`min-w-[44px] min-h-[44px] inline-flex items-center justify-end gap-2 cursor-pointer whitespace-nowrap shrink-0 rounded-full ${
-              page === 'profile' ? 'ring-2 ring-[#FF5A1F] ring-offset-2 ring-offset-[#090A0C]' : ''
-            }`}
-          >
-            <span className="hidden sm:inline text-xs font-semibold text-[#C7CDD6] max-w-[120px] truncate">
-              {profile?.displayName?.split(' ')[0] || 'Profile'}
-            </span>
-            <Avatar src={profile?.photoURL} name={profile?.displayName || 'Athlete'} size="sm" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton compact />
+            <button
+              type="button"
+              onClick={() => setPage('profile')}
+              aria-label="Open profile"
+              className={`min-w-[44px] min-h-[44px] inline-flex items-center justify-end gap-2 cursor-pointer whitespace-nowrap shrink-0 rounded-full ${
+                page === 'profile' ? 'ring-2 ring-[#FF5A1F] ring-offset-2 ring-offset-[#090A0C]' : ''
+              }`}
+            >
+              <span className="hidden sm:inline text-xs font-semibold text-[#C7CDD6] max-w-[120px] truncate">
+                {profile?.displayName?.split(' ')[0] || 'Profile'}
+              </span>
+              <Avatar src={profile?.photoURL} name={profile?.displayName || 'Athlete'} size="sm" />
+            </button>
+          </div>
         </div>
       </header>
 
@@ -164,7 +249,9 @@ function AppShell() {
         {page === 'friends' && (
           <FriendsPage onCreateChannelWithFriend={(fUid) => openNewChannel(fUid)} />
         )}
-        {page === 'profile' && <ProfilePage />}
+        {page === 'profile' && (
+          <ProfilePage onOpenPasswordSetup={openPasswordSetup} />
+        )}
       </main>
 
       {/* Mobile bottom thumb-zone tab bar */}
@@ -244,6 +331,12 @@ function AppShell() {
           onClose={() => setWorkoutSummary(null)}
         />
       )}
+
+      {!isInstalled && showInstallModal && (
+        <InstallGuideModal onClose={dismissInstallModal} />
+      )}
+
+      <OfflineIndicator />
     </div>
   );
 }

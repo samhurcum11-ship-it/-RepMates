@@ -20,9 +20,11 @@ import {
   db,
   generateFriendCode,
   handleFirestoreError,
+  linkPasswordToAccount,
   logOut,
   makeFriendshipId,
   OperationType,
+  signInWithEmailPassword,
   signInWithGoogle,
 } from '../lib/firebase';
 import { evaluateNewBadges } from '../lib/motivation';
@@ -99,6 +101,9 @@ interface AppContextValue {
   activityItems: ActivityItem[];
   workouts: WorkoutRecord[];
   signIn: () => Promise<void>;
+  signInWithEmail: (email: string, password: string) => Promise<{ ok: boolean; message?: string }>;
+  hasPasswordProvider: boolean;
+  setAccountPassword: (password: string) => Promise<{ ok: boolean; errorCode?: string; message?: string }>;
   signOutUser: () => Promise<void>;
   sendFriendRequestByCode: (rawCode: string) => Promise<{ ok: boolean; message: string }>;
   respondToFriendship: (friendship: Friendship, accept: boolean) => Promise<void>;
@@ -485,6 +490,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [channels, uid],
   );
 
+  const [passwordLinkedTick, setPasswordLinkedTick] = useState(0);
+
+  const hasPasswordProvider = useMemo(() => {
+    void passwordLinkedTick;
+    return firebaseUser?.providerData.some((p) => p.providerId === 'password') ?? false;
+  }, [firebaseUser, passwordLinkedTick]);
+
   // Actions
   const signIn = useCallback(async () => {
     setAuthError(null);
@@ -498,8 +510,86 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const signInWithEmail = useCallback(
+    async (email: string, password: string): Promise<{ ok: boolean; message?: string }> => {
+      setAuthError(null);
+      try {
+        await signInWithEmailPassword(email, password);
+        return { ok: true };
+      } catch (err) {
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code)
+            : '';
+        if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
+          return { ok: false, message: 'Incorrect email or password. Try again or continue with Google.' };
+        }
+        if (code === 'auth/operation-not-allowed') {
+          return { ok: false, message: 'Email/Password sign-in is not enabled yet. Please continue with Google.' };
+        }
+        if (code === 'auth/too-many-requests') {
+          return { ok: false, message: 'Too many attempts. Wait a moment and try again.' };
+        }
+        return { ok: false, message: 'Could not sign in. Please try again or use Google.' };
+      }
+    },
+    [],
+  );
+
+  const setAccountPassword = useCallback(
+    async (password: string): Promise<{ ok: boolean; errorCode?: string; message?: string }> => {
+      try {
+        await linkPasswordToAccount(password);
+        await auth.currentUser?.reload();
+        if (auth.currentUser) {
+          setFirebaseUser(auth.currentUser);
+        }
+        setPasswordLinkedTick((t) => t + 1);
+        showToast('Password saved. You are all set.', 'success');
+        return { ok: true };
+      } catch (err) {
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code)
+            : '';
+        if (code === 'auth/operation-not-allowed') {
+          return { ok: false, errorCode: code };
+        }
+        if (code === 'auth/weak-password') {
+          return { ok: false, errorCode: code, message: 'Choose a stronger password (at least 6 characters).' };
+        }
+        if (code === 'auth/requires-recent-login') {
+          return {
+            ok: false,
+            errorCode: code,
+            message: 'For security, sign out and back in with Google before setting a password.',
+          };
+        }
+        if (code === 'auth/credential-already-in-use' || code === 'auth/provider-already-linked') {
+          setPasswordLinkedTick((t) => t + 1);
+          return { ok: true };
+        }
+        return {
+          ok: false,
+          errorCode: code || 'unknown',
+          message: err instanceof Error ? err.message : 'Could not save password.',
+        };
+      }
+    },
+    [showToast],
+  );
+
   const signOutUser = useCallback(async () => {
-    clearCachedProfile(firebaseUser?.uid);
+    const currentUid = firebaseUser?.uid;
+    clearCachedProfile(currentUid);
+    try {
+      if (currentUid) {
+        window.localStorage.removeItem(`repmates_skip_pw_${currentUid}`);
+      }
+      window.sessionStorage.removeItem('repmates_install_prompted_v1');
+    } catch {
+      // Ignore storage errors
+    }
     await logOut();
     rolloverAttemptedRef.current.clear();
   }, [firebaseUser?.uid]);
@@ -983,6 +1073,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       activityItems,
       workouts,
       signIn,
+      signInWithEmail,
+      hasPasswordProvider,
+      setAccountPassword,
       signOutUser,
       sendFriendRequestByCode,
       respondToFriendship,
@@ -1016,6 +1109,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       activityItems,
       workouts,
       signIn,
+      signInWithEmail,
+      hasPasswordProvider,
+      setAccountPassword,
       signOutUser,
       sendFriendRequestByCode,
       respondToFriendship,

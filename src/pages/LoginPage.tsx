@@ -1,17 +1,37 @@
-import { Camera, Flame, Loader2, ShieldCheck, Users } from 'lucide-react';
+import { Camera, Flame, Loader2, Lock, Mail, ShieldCheck, Users } from 'lucide-react';
 import { useState } from 'react';
+import { PWAInstallButton } from '../components/PWAInstallBanner';
 import { useApp } from '../context/AppContext';
 
 const HERO_IMG = '/src/assets/images/hero_login_athlete_1798431086836.jpg';
 
 export function LoginPage() {
-  const { signIn, authError } = useApp();
+  const { signIn, signInWithEmail, authError } = useApp();
   const [busy, setBusy] = useState(false);
+  const [showEmailLogin, setShowEmailLogin] = useState(false);
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [emailError, setEmailError] = useState<string | null>(null);
 
   const handleLogin = async () => {
     setBusy(true);
+    setEmailError(null);
     try {
       await signIn();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleEmailLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setEmailError(null);
+    setBusy(true);
+    try {
+      const res = await signInWithEmail(email, password);
+      if (!res.ok) {
+        setEmailError(res.message || 'Sign-in failed.');
+      }
     } finally {
       setBusy(false);
     }
@@ -20,7 +40,7 @@ export function LoginPage() {
   return (
     <div className="min-h-dvh bg-[#090A0C] text-[#F4F6F8] grid grid-cols-1 lg:grid-cols-12">
       {/* Dramatic full-bleed athletic visual */}
-      <div className="relative lg:col-span-6 min-h-[42dvh] lg:min-h-dvh overflow-hidden bg-[#12151A]">
+      <div className="relative lg:col-span-6 min-h-[38dvh] lg:min-h-dvh overflow-hidden bg-[#12151A]">
         <img
           src={HERO_IMG}
           alt="Athlete hanging on a pull-up bar in dark gym chalk dust"
@@ -42,7 +62,7 @@ export function LoginPage() {
 
       {/* Focused sign-in panel */}
       <div className="lg:col-span-6 flex items-center justify-center p-6 sm:p-12 lg:p-16">
-        <div className="w-full max-w-md space-y-8">
+        <div className="w-full max-w-md space-y-7">
           <div className="space-y-3">
             <h1 className="font-display text-5xl sm:text-6xl font-extrabold tracking-tight leading-[0.95] text-[#F4F6F8]">
               Hold the Line. Together.
@@ -52,7 +72,7 @@ export function LoginPage() {
             </p>
           </div>
 
-          <div className="space-y-4 border-y border-[#252A33] py-6">
+          <div className="space-y-4 border-y border-[#252A33] py-5">
             <div className="flex items-start gap-3.5">
               <Camera className="w-5 h-5 text-[#FF5A1F] shrink-0 mt-0.5" />
               <div>
@@ -83,13 +103,16 @@ export function LoginPage() {
           </div>
 
           <div className="space-y-3">
+            {/* Device-aware install button (auto-hides when already installed) */}
+            <PWAInstallButton className="w-full min-h-[48px] rounded-2xl bg-[#191D24] border border-[#C8F135]/45 hover:border-[#C8F135] text-[#C8F135] font-bold text-sm inline-flex items-center justify-center gap-2 cursor-pointer transition-colors" />
+
             <button
               type="button"
               onClick={handleLogin}
               disabled={busy}
               className="w-full min-h-[54px] rounded-2xl bg-[#FF5A1F] hover:bg-[#FF7A3D] disabled:opacity-60 text-white font-bold text-base inline-flex items-center justify-center gap-3 transition-colors cursor-pointer"
             >
-              {busy ? (
+              {busy && !showEmailLogin ? (
                 <Loader2 className="w-5 h-5 animate-spin" />
               ) : (
                 <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
@@ -101,12 +124,69 @@ export function LoginPage() {
               )}
               Continue with Google
             </button>
+
+            <div className="pt-1 text-center">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowEmailLogin((prev) => !prev);
+                  setEmailError(null);
+                }}
+                className="text-xs font-semibold text-[#8F98A6] hover:text-[#F4F6F8] cursor-pointer transition-colors"
+              >
+                {showEmailLogin ? 'Hide email sign-in' : 'Already set a password? Sign in with email'}
+              </button>
+            </div>
+
+            {showEmailLogin && (
+              <form
+                onSubmit={handleEmailLogin}
+                className="bg-[#12151A] border border-[#252A33] rounded-2xl p-4 space-y-3"
+              >
+                <div className="relative">
+                  <Mail className="w-4 h-4 text-[#8F98A6] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="email"
+                    autoComplete="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="Email address"
+                    aria-label="Email address"
+                    className="w-full min-h-[46px] bg-[#090A0C] border border-[#252A33] focus:border-[#FF5A1F] focus:outline-none rounded-xl pl-10 pr-4 text-sm text-[#F4F6F8] placeholder:text-[#8F98A6]/50"
+                  />
+                </div>
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-[#8F98A6] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="password"
+                    autoComplete="current-password"
+                    required
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Password"
+                    aria-label="Password"
+                    className="w-full min-h-[46px] bg-[#090A0C] border border-[#252A33] focus:border-[#FF5A1F] focus:outline-none rounded-xl pl-10 pr-4 text-sm text-[#F4F6F8] placeholder:text-[#8F98A6]/50"
+                  />
+                </div>
+                {emailError && <p className="text-xs text-[#FF7A3D]">{emailError}</p>}
+                <button
+                  type="submit"
+                  disabled={busy || !email.trim() || !password}
+                  className="w-full min-h-[46px] rounded-xl bg-[#F4F6F8] hover:bg-white disabled:opacity-50 text-[#090A0C] font-bold text-sm inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                >
+                  {busy && <Loader2 className="w-4 h-4 animate-spin" />}
+                  Sign In
+                </button>
+              </form>
+            )}
+
             {authError && (
               <p className="text-sm text-[#FF7A3D] text-center">{authError}</p>
             )}
             <p className="text-xs text-[#8F98A6] flex items-center justify-center gap-1.5">
               <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-              Your camera runs locally on-device. No fake accounts or demo data.
+              Stay signed in while installed. Camera runs locally on-device.
             </p>
           </div>
         </div>

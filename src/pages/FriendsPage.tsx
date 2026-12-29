@@ -154,12 +154,24 @@ export function FriendsPage({ onCreateChannelWithFriend }: FriendsPageProps) {
         </section>
       </div>
 
-      {/* Incoming friend requests */}
-      {incomingFriendRequests.length > 0 && (
-        <section className="space-y-3">
+      {/* Incoming friend requests (always visible) */}
+      <section className="space-y-3">
+        <div className="flex items-center justify-between gap-2">
           <h2 className="font-display text-2xl font-bold tracking-wide text-[#FF7A3D]">
             Friend Requests ({incomingFriendRequests.length})
           </h2>
+          {incomingFriendRequests.length > 0 && (
+            <span className="text-xs font-mono font-bold text-[#C8F135]">Action needed</span>
+          )}
+        </div>
+        {incomingFriendRequests.length === 0 ? (
+          <div className="bg-[#12151A] border border-[#252A33] rounded-2xl p-6 text-center space-y-1.5">
+            <p className="text-sm font-semibold text-[#F4F6F8]">No friend requests right now</p>
+            <p className="text-xs text-[#8F98A6]">
+              When someone adds you using your friend code above, their request will appear here.
+            </p>
+          </div>
+        ) : (
           <div className="divide-y divide-[#252A33] bg-[#12151A] border border-[#FF5A1F]/40 rounded-2xl overflow-hidden">
             {incomingFriendRequests.map((req) => (
               <div key={req.id} className="p-4 flex items-center gap-3">
@@ -189,8 +201,8 @@ export function FriendsPage({ onCreateChannelWithFriend }: FriendsPageProps) {
               </div>
             ))}
           </div>
-        </section>
-      )}
+        )}
+      </section>
 
       {/* Outgoing pending requests */}
       {outgoingFriendRequests.length > 0 && (
