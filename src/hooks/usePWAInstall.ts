@@ -27,6 +27,69 @@ export interface InstallGuideInfo {
   steps: string[];
 }
 
+// ---------------------------------------------------------------------------
+// Global singleton so beforeinstallprompt is captured ONCE at script load,
+// even before React components (like InstallGuideModal) mount.
+// ---------------------------------------------------------------------------
+let sharedDeferredPrompt: BeforeInstallPromptEvent | null = null;
+let sharedIsInstalled = false;
+let initializedGlobalListeners = false;
+const listeners = new Set<() => void>();
+
+function notifyListeners() {
+  for (const listener of listeners) {
+    listener();
+  }
+}
+
+function checkIsStandalone(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (
+    window.matchMedia('(display-mode: standalone)').matches ||
+    (window.navigator as unknown as { standalone?: boolean }).standalone === true
+  );
+}
+
+function checkIsInIframe(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+function ensureGlobalListeners() {
+  if (typeof window === 'undefined' || initializedGlobalListeners) return;
+  initializedGlobalListeners = true;
+
+  sharedIsInstalled = checkIsStandalone();
+
+  const mq = window.matchMedia('(display-mode: standalone)');
+  mq.addEventListener?.('change', (e: MediaQueryListEvent) => {
+    if (e.matches) {
+      sharedIsInstalled = true;
+      sharedDeferredPrompt = null;
+      notifyListeners();
+    }
+  });
+
+  window.addEventListener('beforeinstallprompt', (e: Event) => {
+    e.preventDefault();
+    sharedDeferredPrompt = e as BeforeInstallPromptEvent;
+    notifyListeners();
+  });
+
+  window.addEventListener('appinstalled', () => {
+    sharedIsInstalled = true;
+    sharedDeferredPrompt = null;
+    notifyListeners();
+  });
+}
+
+// Attach immediately on module import so early browser events are never missed.
+ensureGlobalListeners();
+
 function detectDeviceAndBrowser(): { device: DeviceKind; browser: BrowserKind } {
   if (typeof navigator === 'undefined') {
     return { device: 'other', browser: 'other' };
@@ -66,7 +129,7 @@ function detectDeviceAndBrowser(): { device: DeviceKind; browser: BrowserKind } 
   return { device, browser };
 }
 
-function buildInstallGuide(device: DeviceKind, browser: BrowserKind): InstallGuideInfo {
+function buildInstallGuide(device: DeviceKind, browser: BrowserKind, isInIframe: boolean): InstallGuideInfo {
   const deviceNames: Record<DeviceKind, string> = {
     iphone: 'iPhone',
     ipad: 'iPad',
@@ -82,6 +145,21 @@ function buildInstallGuide(device: DeviceKind, browser: BrowserKind): InstallGui
   const deviceLabel = deviceNames[device];
   const buttonLabel = `Install on ${deviceLabel}`;
 
+  if (isInIframe) {
+    return {
+      device,
+      browser,
+      deviceLabel,
+      buttonLabel,
+      subtitle: `Browsers block app installation inside a preview frame. Open RepMates in its own tab to install it on your ${deviceLabel}.`,
+      steps: [
+        'Tap "Open Full App to Install" below.',
+        `Once it opens in its own tab, tap "${buttonLabel}" or use your browser menu to add it.`,
+        'Open RepMates from your home screen or apps so you stay signed in.',
+      ],
+    };
+  }
+
   if (device === 'iphone' || device === 'ipad') {
     if (browser === 'safari') {
       return {
@@ -91,9 +169,9 @@ function buildInstallGuide(device: DeviceKind, browser: BrowserKind): InstallGui
         buttonLabel,
         subtitle: `Add RepMates to your ${deviceLabel} home screen to stay signed in every time you open it.`,
         steps: [
-          'Tap the Share button at the bottom of Safari.',
+          'Tap the Share button (square with arrow up) at the bottom of Safari.',
           'Scroll down and tap "Add to Home Screen".',
-          'Tap "Add" in the top corner, then open RepMates from your home screen.',
+          'Tap "Add" in the top right, then open RepMates from your home screen.',
         ],
       };
     }
@@ -102,11 +180,11 @@ function buildInstallGuide(device: DeviceKind, browser: BrowserKind): InstallGui
       browser,
       deviceLabel,
       buttonLabel,
-      subtitle: `We detected ${deviceLabel}. For full app install, open this page in Safari or use Chrome's share menu.`,
+      subtitle: `We detected ${deviceLabel}. Open RepMates in Safari or use Chrome's Share menu to install it.`,
       steps: [
-        'Tap the Share icon at the top right of Chrome (or open this link in Safari).',
+        'Tap the Share icon at the top right of Chrome (or copy the link and open in Safari).',
         'Scroll down and tap "Add to Home Screen".',
-        'Tap "Add", then launch RepMates from your home screen so you stay logged in.',
+        'Tap "Add", then open RepMates from your home screen so you stay logged in.',
       ],
     };
   }
@@ -117,9 +195,9 @@ function buildInstallGuide(device: DeviceKind, browser: BrowserKind): InstallGui
       browser,
       deviceLabel,
       buttonLabel,
-      subtitle: `Install RepMates on your ${deviceLabel} for one-tap launch and permanent sign-in.`,
+      subtitle: `Install RepMates on your ${deviceLabel} for one-tap launch and persistent sign-in.`,
       steps: [
-        'Tap "Install on ' + deviceLabel + '" below when available.',
+        `Tap "${buttonLabel}" below if your browser shows the one-tap button.`,
         'Or tap the 3-dot menu (⋮) in Chrome and choose "Install app" or "Add to Home screen".',
         'Open RepMates from your home screen — it stays signed in until uninstalled.',
       ],
@@ -148,73 +226,67 @@ function buildInstallGuide(device: DeviceKind, browser: BrowserKind): InstallGui
     buttonLabel,
     subtitle: `Install RepMates on your ${deviceLabel} so it opens in its own window and keeps you signed in.`,
     steps: [
-      `Click "${buttonLabel}" below to trigger the browser install prompt.`,
-      'Or click the install icon in your browser address bar (or menu → Install RepMates).',
-      'Launch RepMates from your apps or desktop — you stay logged in until you uninstall it.',
+      `Click "${buttonLabel}" below when available to open the browser installer.`,
+      'Or click the install icon (computer with arrow) on the right side of Chrome/Edge\'s address bar.',
+      'Or open the browser 3-dot menu (⋮) → "Save and share" / "Cast, save, and share" → "Install page as app".',
     ],
   };
 }
 
-function checkIsStandalone(): boolean {
-  if (typeof window === 'undefined') return false;
-  return (
-    window.matchMedia('(display-mode: standalone)').matches ||
-    (window.navigator as unknown as { standalone?: boolean }).standalone === true
-  );
-}
+export type InstallOutcome = 'accepted' | 'dismissed' | 'unavailable' | 'error';
 
 export function usePWAInstall() {
-  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
-  const [isInstalled, setIsInstalled] = useState<boolean>(() => checkIsStandalone());
+  const [, setVersion] = useState(0);
   const [{ device, browser }] = useState(() => detectDeviceAndBrowser());
+  const [isInIframe] = useState(() => checkIsInIframe());
 
   useEffect(() => {
-    setIsInstalled(checkIsStandalone());
-
-    const mq = window.matchMedia('(display-mode: standalone)');
-    const handleDisplayChange = (e: MediaQueryListEvent) => {
-      if (e.matches) setIsInstalled(true);
-    };
-    mq.addEventListener?.('change', handleDisplayChange);
-
-    const handleBeforeInstallPrompt = (e: Event) => {
-      e.preventDefault();
-      setDeferredPrompt(e as BeforeInstallPromptEvent);
-    };
-
-    const handleAppInstalled = () => {
-      setIsInstalled(true);
-      setDeferredPrompt(null);
-    };
-
-    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
-    window.addEventListener('appinstalled', handleAppInstalled);
-
+    ensureGlobalListeners();
+    const bump = () => setVersion((v) => v + 1);
+    listeners.add(bump);
+    // Sync immediately in case state changed between render and effect
+    const latestStandalone = checkIsStandalone();
+    if (latestStandalone && !sharedIsInstalled) {
+      sharedIsInstalled = true;
+      bump();
+    }
     return () => {
-      mq.removeEventListener?.('change', handleDisplayChange);
-      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
-      window.removeEventListener('appinstalled', handleAppInstalled);
+      listeners.delete(bump);
     };
   }, []);
 
-  const install = useCallback(async (): Promise<boolean> => {
-    if (!deferredPrompt) return false;
-    await deferredPrompt.prompt();
-    const { outcome } = await deferredPrompt.userChoice;
-    if (outcome === 'accepted') {
-      setIsInstalled(true);
-      setDeferredPrompt(null);
-      return true;
+  const install = useCallback(async (): Promise<InstallOutcome> => {
+    if (!sharedDeferredPrompt) {
+      return 'unavailable';
     }
-    return false;
-  }, [deferredPrompt]);
+    try {
+      await sharedDeferredPrompt.prompt();
+      const { outcome } = await sharedDeferredPrompt.userChoice;
+      if (outcome === 'accepted') {
+        sharedIsInstalled = true;
+        sharedDeferredPrompt = null;
+        notifyListeners();
+        return 'accepted';
+      }
+      // Browser consumes the prompt event after use — clear so we don't call a stale prompt twice.
+      sharedDeferredPrompt = null;
+      notifyListeners();
+      return 'dismissed';
+    } catch (err) {
+      console.warn('Install prompt failed:', err);
+      sharedDeferredPrompt = null;
+      notifyListeners();
+      return 'error';
+    }
+  }, []);
 
-  const guide = buildInstallGuide(device, browser);
+  const guide = buildInstallGuide(device, browser, isInIframe);
   const isIOS = device === 'iphone' || device === 'ipad';
 
   return {
-    isInstallable: Boolean(deferredPrompt),
-    isInstalled,
+    isInstallable: Boolean(sharedDeferredPrompt),
+    isInstalled: sharedIsInstalled,
+    isInIframe,
     isIOS,
     guide,
     install,

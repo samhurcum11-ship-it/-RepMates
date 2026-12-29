@@ -3,11 +3,10 @@ import { useState } from 'react';
 import { Avatar } from './components/Avatar';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OfflineIndicator } from './components/OfflineIndicator';
-import { InstallGuideModal, PWAInstallButton } from './components/PWAInstallBanner';
+import { PWAInstallButton } from './components/PWAInstallBanner';
 import { WorkoutRecorderModal } from './components/WorkoutRecorderModal';
 import { WorkoutSummaryModal } from './components/WorkoutSummaryModal';
 import { AppProvider, useApp } from './context/AppContext';
-import { usePWAInstall } from './hooks/usePWAInstall';
 import { ActivityPage } from './pages/ActivityPage';
 import { ChallengesPage } from './pages/ChallengesPage';
 import { ChannelsPage } from './pages/ChannelsPage';
@@ -18,8 +17,6 @@ import { NewChannelPage } from './pages/NewChannelPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { SetupPasswordPage } from './pages/SetupPasswordPage';
 import type { AppPage, ExerciseKey, SharedSetTarget, WorkoutSummaryResult } from './types';
-
-const INSTALL_PROMPT_SESSION_KEY = 'repmates_install_prompted_v1';
 
 const NAV_ITEMS: Array<{ key: AppPage; label: string; icon: typeof Home }> = [
   { key: 'home', label: 'Home', icon: Home },
@@ -42,8 +39,6 @@ function AppShell() {
     clearToast,
   } = useApp();
 
-  const { isInstalled } = usePWAInstall();
-
   const [page, setPage] = useState<AppPage>('home');
   const [channelDefaultFriend, setChannelDefaultFriend] = useState<string | undefined>(undefined);
   const [activeWorkout, setActiveWorkout] = useState<{
@@ -52,14 +47,6 @@ function AppShell() {
   } | null>(null);
   const [workoutSummary, setWorkoutSummary] = useState<WorkoutSummaryResult | null>(null);
   const [passwordSetupDeferred, setPasswordSetupDeferred] = useState(false);
-  const [showInstallModal, setShowInstallModal] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    try {
-      return window.sessionStorage.getItem(INSTALL_PROMPT_SESSION_KEY) !== '1';
-    } catch {
-      return true;
-    }
-  });
 
   const isPasswordDeferredForUser = (() => {
     if (passwordSetupDeferred) return true;
@@ -93,15 +80,6 @@ function AppShell() {
     }
   };
 
-  const dismissInstallModal = () => {
-    setShowInstallModal(false);
-    try {
-      window.sessionStorage.setItem(INSTALL_PROMPT_SESSION_KEY, '1');
-    } catch {
-      // Ignore storage errors
-    }
-  };
-
   if (!authReady || profileLoading) {
     return (
       <div className="min-h-dvh bg-[#090A0C] text-[#F4F6F8] flex flex-col items-center justify-center gap-3">
@@ -115,12 +93,6 @@ function AppShell() {
     return (
       <>
         <LoginPage />
-        {!isInstalled && showInstallModal && (
-          <InstallGuideModal
-            onClose={dismissInstallModal}
-            continueLabel="Continue in browser & sign in"
-          />
-        )}
         <OfflineIndicator />
       </>
     );
@@ -330,10 +302,6 @@ function AppShell() {
           summary={workoutSummary}
           onClose={() => setWorkoutSummary(null)}
         />
-      )}
-
-      {!isInstalled && showInstallModal && (
-        <InstallGuideModal onClose={dismissInstallModal} />
       )}
 
       <OfflineIndicator />
