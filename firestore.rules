@@ -209,8 +209,8 @@ service cloud.firestore {
         && isValidUrlOrEmpty(data.friendPhoto)
         && data.timezone is string && data.timezone.size() >= 1 && data.timezone.size() <= 64
         && isValidFrequency(data.frequency)
-        && (!('customIntervalDays' in data) || (data.customIntervalDays is int && data.customIntervalDays >= 1 && data.customIntervalDays <= 365))
-        && (data.frequency != 'custom' || ('customIntervalDays' in data && data.customIntervalDays is int && data.customIntervalDays >= 1 && data.customIntervalDays <= 365))
+        && (!data.keys().hasAny(['customIntervalDays']) || (data.customIntervalDays is int && data.customIntervalDays >= 1 && data.customIntervalDays <= 365))
+        && (data.frequency != 'custom' || (data.keys().hasAny(['customIntervalDays']) && data.customIntervalDays is int && data.customIntervalDays >= 1 && data.customIntervalDays <= 365))
         && data.restDays is list && data.restDays.size() <= 6
         && (data.restDays.size() == 0 || (data.restDays[0] is int && data.restDays[0] >= 0 && data.restDays[0] <= 6))
         && data.exercises is list && data.exercises.size() >= 1 && data.exercises.size() <= 8
@@ -232,6 +232,69 @@ service cloud.firestore {
         && data.totalCompletedPeriods is int && data.totalCompletedPeriods >= 0 && data.totalCompletedPeriods <= 100000
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidChannelCreate(data, channelId) {
+      return data.keys().hasAll([
+          'id', 'name', 'creatorId', 'friendId', 'participantIds',
+          'creatorName', 'creatorPhoto', 'friendName', 'friendPhoto',
+          'timezone', 'frequency', 'restDays', 'exercises', 'status',
+          'streak', 'bestStreak', 'anchorDate', 'currentPeriodKey',
+          'currentPeriodDueDate', 'lastEvaluatedPeriodKey', 'streakCreditedPeriod',
+          'creatorProgressPeriod', 'friendProgressPeriod',
+          'creatorCompletedExercises', 'friendCompletedExercises',
+          'creatorDonePeriod', 'friendDonePeriod', 'totalCompletedPeriods',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'creatorId', 'friendId', 'participantIds',
+          'creatorName', 'creatorPhoto', 'friendName', 'friendPhoto',
+          'timezone', 'frequency', 'customIntervalDays', 'restDays', 'exercises', 'status',
+          'streak', 'bestStreak', 'anchorDate', 'currentPeriodKey',
+          'currentPeriodDueDate', 'lastEvaluatedPeriodKey', 'streakCreditedPeriod',
+          'creatorProgressPeriod', 'friendProgressPeriod',
+          'creatorCompletedExercises', 'friendCompletedExercises',
+          'creatorDonePeriod', 'friendDonePeriod', 'totalCompletedPeriods',
+          'createdAt', 'updatedAt'
+        ])
+        && data.id == channelId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.creatorId == request.auth.uid
+        && isValidId(data.friendId)
+        && data.creatorId != data.friendId
+        && data.participantIds is list && data.participantIds.size() == 2
+        && data.creatorId in data.participantIds
+        && data.friendId in data.participantIds
+        && data.creatorName is string && data.creatorName.size() >= 1 && data.creatorName.size() <= 60
+        && isValidUrlOrEmpty(data.creatorPhoto)
+        && data.friendName is string && data.friendName.size() >= 1 && data.friendName.size() <= 60
+        && isValidUrlOrEmpty(data.friendPhoto)
+        && data.timezone is string && data.timezone.size() >= 1 && data.timezone.size() <= 64
+        && isValidFrequency(data.frequency)
+        && (
+          (data.frequency != 'custom' && !data.keys().hasAny(['customIntervalDays']))
+          || (data.frequency == 'custom' && data.keys().hasAny(['customIntervalDays']) && data.customIntervalDays is int && data.customIntervalDays >= 1 && data.customIntervalDays <= 365)
+        )
+        && data.restDays is list && data.restDays.size() == 0
+        && data.exercises is list && data.exercises.size() == 1
+        && isValidChannelExerciseEntry(data.exercises[0])
+        && data.status == 'pending'
+        && data.streak == 0
+        && data.bestStreak == 0
+        && data.totalCompletedPeriods == 0
+        && data.anchorDate == ''
+        && data.currentPeriodKey == ''
+        && data.currentPeriodDueDate == ''
+        && data.lastEvaluatedPeriodKey == ''
+        && data.streakCreditedPeriod == ''
+        && data.creatorProgressPeriod == ''
+        && data.friendProgressPeriod == ''
+        && data.creatorDonePeriod == ''
+        && data.friendDonePeriod == ''
+        && data.creatorCompletedExercises is list && data.creatorCompletedExercises.size() == 0
+        && data.friendCompletedExercises is list && data.friendCompletedExercises.size() == 0
+        && data.createdAt == request.time
+        && data.updatedAt == request.time;
     }
 
     function isValidChannelLog(data) {
@@ -444,20 +507,7 @@ service cloud.firestore {
       allow list: if isSignedIn() && request.auth.uid in resource.data.participantIds;
       allow create: if isVerified()
         && isValidId(channelId)
-        && isValidChannel(incoming())
-        && incoming().id == channelId
-        && incoming().creatorId == request.auth.uid
-        && incoming().exercises.size() == 1
-        && incoming().restDays.size() == 0
-        && incoming().status == 'pending'
-        && incoming().streak == 0
-        && incoming().bestStreak == 0
-        && incoming().totalCompletedPeriods == 0
-        && incoming().creatorDonePeriod == ''
-        && incoming().friendDonePeriod == ''
-        && incoming().streakCreditedPeriod == ''
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time
+        && isValidChannelCreate(incoming(), channelId)
         && exists(/databases/$(database)/documents/users/$(incoming().friendId));
       allow update: if isVerified()
         && isValidId(channelId)
@@ -468,7 +518,7 @@ service cloud.firestore {
         && incoming().participantIds == existing().participantIds
         && incoming().timezone == existing().timezone
         && incoming().frequency == existing().frequency
-        && ((!('customIntervalDays' in existing()) && !('customIntervalDays' in incoming())) || (incoming().customIntervalDays == existing().customIntervalDays))
+        && ((!existing().keys().hasAny(['customIntervalDays']) && !incoming().keys().hasAny(['customIntervalDays'])) || (incoming().customIntervalDays == existing().customIntervalDays))
         && incoming().restDays == existing().restDays
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
