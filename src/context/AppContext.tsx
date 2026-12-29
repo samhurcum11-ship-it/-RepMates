@@ -826,12 +826,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       };
 
       const path = `channels/${id}`;
+      const payload = {
+        ...newChannel,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
       try {
-        await setDoc(doc(db, 'channels', id), {
-          ...newChannel,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+        try {
+          await setDoc(doc(db, 'channels', id), payload);
+        } catch (firstErr) {
+          const firstCode =
+            typeof firstErr === 'object' && firstErr !== null && 'code' in firstErr
+              ? String((firstErr as { code?: unknown }).code)
+              : '';
+          if (firstCode === 'permission-denied' && auth.currentUser) {
+            // Refresh the ID token once in case email_verified or auth claims were stale
+            await auth.currentUser.getIdToken(true).catch(() => undefined);
+            await setDoc(doc(db, 'channels', id), payload);
+          } else {
+            throw firstErr;
+          }
+        }
         showToast(
           `Challenge sent to ${newChannel.friendName}! Find it under Waiting on Friend.`,
           'success',
@@ -849,10 +864,53 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (errMsg.toLowerCase().includes('quota exceeded')) {
           readable = 'Daily database limit reached. Please try again tomorrow.';
         } else if (errCode === 'permission-denied' || errMsg.includes('Missing or insufficient permissions')) {
-          if (firebaseUser && !firebaseUser.emailVerified) {
-            readable = 'Please sign in with Google (verified account required to send challenges).';
+          let verifiedClaim = 'unknown';
+          let meExists = 'unknown';
+          let friendExists = 'unknown';
+          try {
+            const [tok, meSnap, frSnap] = await Promise.all([
+              auth.currentUser?.getIdTokenResult(false).catch(() => null),
+              getDoc(doc(db, 'users', uid)).catch((e) => {
+                console.warn('Diag meSnap failed:', e);
+                return null;
+              }),
+              getDoc(doc(db, 'users', input.friend.uid)).catch((e) => {
+                console.warn('Diag frSnap failed:', e);
+                return null;
+              }),
+            ]);
+            verifiedClaim = String(tok?.claims?.email_verified ?? 'none');
+            meExists = meSnap ? String(meSnap.exists()) : 'err';
+            friendExists = frSnap ? String(frSnap.exists()) : 'err';
+          } catch {
+            // Ignore diagnostic errors
+          }
+
+          if (verifiedClaim === 'false' || (firebaseUser && !firebaseUser.emailVerified)) {
+            readable = 'Your account email is not verified. Sign out and sign back in with Google.';
+          } else if (friendExists === 'false') {
+            readable = `Your friend's profile (${newChannel.friendName}) is missing in the database. Have them sign out and back in with Google.`;
+          } else if (meExists === 'false') {
+            readable = 'Your profile is missing in the database. Sign out and back in with Google.';
           } else {
-            readable = 'Permission denied sending challenge. Refresh both devices and try again.';
+            const diag = [
+              `code=${errCode || 'none'}`,
+              `verified=${verifiedClaim}`,
+              `me=${meExists}`,
+              `friend=${friendExists}`,
+              `freq=${newChannel.frequency}`,
+              `custom=${newChannel.customIntervalDays ?? 'none'}`,
+              `ex=${exercises[0].exercise}`,
+              `start=${exercises[0].startReps}`,
+              `inc=${exercises[0].increment}`,
+              `tz=${newChannel.timezone}`,
+              `nameLen=${newChannel.name.length}`,
+              `cNameLen=${newChannel.creatorName.length}`,
+              `fNameLen=${newChannel.friendName.length}`,
+              `cPhoto=${newChannel.creatorPhoto ? 'url' : 'empty'}`,
+              `fPhoto=${newChannel.friendPhoto ? 'url' : 'empty'}`,
+            ].join(', ');
+            readable = `Permission denied sending challenge (${diag}).`;
           }
         } else if (errCode === 'unavailable' || errMsg.toLowerCase().includes('offline')) {
           readable = 'You appear to be offline. Check your connection and try again.';
