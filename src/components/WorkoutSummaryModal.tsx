@@ -1,20 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
   Award,
   CheckCircle2,
   Download,
   Flame,
   Loader2,
   MessageSquare,
-  Save,
   Share2,
   Trophy,
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { getExerciseLabel, slugifyFilename } from '../lib/exercises';
+import { getExerciseLabel } from '../lib/exercises';
 import { getBadgeById } from '../lib/motivation';
-import { encodeVideoAtSpeed, type VideoSpeed } from '../lib/videoSpeed';
+import { encodeVideoAtSpeed, normalizeVideoFormat, type VideoSpeed } from '../lib/videoSpeed';
 import type { CompletedChannelClip, WorkoutSummaryResult } from '../types';
 import { Avatar } from './Avatar';
 
@@ -23,11 +23,35 @@ interface WorkoutSummaryModalProps {
   onClose: () => void;
 }
 
+interface PreparedVideo {
+  blob: Blob;
+  file: File;
+  fileName: string;
+  mimeType: 'video/mp4' | 'video/webm';
+  ext: 'mp4' | 'webm';
+  objectUrl: string;
+}
+
 const SPEED_OPTIONS: Array<{ value: VideoSpeed; label: string }> = [
   { value: 1, label: 'Normal (1x)' },
   { value: 2, label: '2x Speed' },
   { value: 4, label: '4x Speed' },
 ];
+
+function buildPreparedVideo(
+  blob: Blob,
+  mimeTypeRaw: string,
+  baseName: string,
+  speed: VideoSpeed,
+): PreparedVideo {
+  const { cleanMimeType, ext } = normalizeVideoFormat(blob.type || mimeTypeRaw);
+  const typedBlob = blob.type === cleanMimeType ? blob : new Blob([blob], { type: cleanMimeType });
+  const speedTag = speed > 1 ? `-${speed}x` : '';
+  const fileName = `${baseName}${speedTag}.${ext}`;
+  const file = new File([typedBlob], fileName, { type: cleanMimeType });
+  const objectUrl = URL.createObjectURL(typedBlob);
+  return { blob: typedBlob, file, fileName, mimeType: cleanMimeType, ext, objectUrl };
+}
 
 export function WorkoutSummaryModal({ summary, onClose }: WorkoutSummaryModalProps) {
   const { showToast } = useApp();
@@ -36,40 +60,61 @@ export function WorkoutSummaryModal({ summary, onClose }: WorkoutSummaryModalPro
   const [sentResultsIds, setSentResultsIds] = useState<string[]>([]);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [encodeProgress, setEncodeProgress] = useState<number>(0);
+  const [videoError, setVideoError] = useState<string | null>(null);
 
-  // In-memory cache only (never saved to database or app storage!)
-  const encodedCacheRef = useRef<Map<string, { blob: Blob; mimeType: string; ext: string }>>(
-    new Map(),
-  );
+  const hasFriendVideos = summary.completedClips.some((c) => c.blob && c.blob.size > 0);
+
+  // Keep all created Blob URLs alive for the lifetime of this modal — never revoke early!
+  const allocatedUrlsRef = useRef<string[]>([]);
+  const preparedClipCacheRef = useRef<Map<string, PreparedVideo>>(new Map());
 
   useEffect(() => {
-    const cache = encodedCacheRef.current;
+    const urls = allocatedUrlsRef.current;
+    const clipCache = preparedClipCacheRef.current;
     return () => {
-      cache.clear();
+      for (const u of urls) {
+        URL.revokeObjectURL(u);
+      }
+      urls.length = 0;
+      clipCache.clear();
     };
   }, []);
+
+  // Pre-prepare per-friend clips at the chosen speed so iOS navigator.share runs immediately on click
+  useEffect(() => {
+    let cancelled = false;
+    for (const clip of summary.completedClips) {
+      if (!clip.blob || clip.blob.size === 0) continue;
+      const cacheKey = `${clip.channelId}__${speed}x`;
+      if (preparedClipCacheRef.current.has(cacheKey)) continue;
+      const baseName = clip.fileName.replace(/\.(webm|mp4)$/i, '');
+
+      if (speed === 1) {
+        const ready = buildPreparedVideo(clip.blob, clip.mimeType, baseName, 1);
+        allocatedUrlsRef.current.push(ready.objectUrl);
+        preparedClipCacheRef.current.set(cacheKey, ready);
+      } else {
+        encodeVideoAtSpeed(clip.blob, speed, clip.mimeType)
+          .then((encoded) => {
+            if (cancelled || !encoded.blob || encoded.blob.size === 0) return;
+            const ready = buildPreparedVideo(encoded.blob, encoded.mimeType, baseName, speed);
+            allocatedUrlsRef.current.push(ready.objectUrl);
+            preparedClipCacheRef.current.set(cacheKey, ready);
+          })
+          .catch(() => {
+            // Handled explicitly when user clicks send on that clip
+          });
+      }
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [speed, summary.completedClips]);
 
   const formatDuration = (sec: number) => {
     const m = Math.floor(sec / 60);
     const s = sec % 60;
     return `${m}:${String(s).padStart(2, '0')}`;
-  };
-
-  const getSpeedEncodedVideo = async (
-    cacheKey: string,
-    sourceBlob: Blob,
-    sourceMimeType: string,
-  ): Promise<{ blob: Blob; mimeType: string; ext: string }> => {
-    const fullKey = `${cacheKey}__${speed}x`;
-    const cached = encodedCacheRef.current.get(fullKey);
-    if (cached) return cached;
-
-    setEncodeProgress(0);
-    const result = await encodeVideoAtSpeed(sourceBlob, speed, sourceMimeType, (p) => {
-      setEncodeProgress(Math.round(p * 100));
-    });
-    encodedCacheRef.current.set(fullKey, result);
-    return result;
   };
 
   // Strictly only this friend's own exercise, reps done, and streak (never other friends!)
@@ -78,63 +123,64 @@ export function WorkoutSummaryModal({ summary, onClose }: WorkoutSummaryModalPro
     return `${exerciseName}: ${clip.targetReps} reps done. Streak: ${clip.streakAfter}.`;
   };
 
-  const triggerDownload = (blob: Blob, fileName: string) => {
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = fileName;
-    a.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
-  };
-
-  const handleSaveFullVideo = async () => {
-    if (!summary.fullVideoBlob || busyKey) return;
-    setBusyKey('save_full');
-    try {
-      const encoded = await getSpeedEncodedVideo(
-        'full',
-        summary.fullVideoBlob,
-        summary.fullVideoMimeType,
-      );
-      const speedTag = speed > 1 ? `-${speed}x` : '';
-      const fileName = `repmates-${slugifyFilename(summary.exercise)}-${summary.totalReps}reps${speedTag}.${encoded.ext}`;
-      triggerDownload(encoded.blob, fileName);
-      showToast(
-        speed > 1 ? `Saved ${speed}x video to your device.` : 'Video saved to your device.',
-        'success',
-      );
-    } catch (err) {
-      console.error('Speed encoding error:', err);
-      const ext = summary.fullVideoMimeType.includes('mp4') ? 'mp4' : 'webm';
-      const fallbackName = `repmates-${slugifyFilename(summary.exercise)}-${summary.totalReps}reps.${ext}`;
-      triggerDownload(summary.fullVideoBlob, fallbackName);
-      showToast('Saved original-speed video (speed-up unavailable on this browser).', 'info');
-    } finally {
-      setBusyKey(null);
-      setEncodeProgress(0);
+  // Attach anchor to DOM, download directly via existing long-lived blob URL, never open a new page,
+  // and DO NOT revoke the blob URL right after clicking.
+  const downloadPreparedVideo = (prepared: PreparedVideo) => {
+    if (!prepared.blob || prepared.blob.size === 0) {
+      throw new Error('Video file is not ready or is empty (0 bytes).');
     }
+    const a = document.createElement('a');
+    a.href = prepared.objectUrl;
+    a.download = prepared.fileName;
+    a.rel = 'noopener';
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    window.setTimeout(() => {
+      if (a.parentNode) {
+        a.parentNode.removeChild(a);
+      }
+    }, 100);
   };
 
   const handleSendVideo = async (clip: CompletedChannelClip) => {
-    if (!clip.blob || busyKey) return;
+    if (!clip.blob || clip.blob.size === 0 || busyKey) return;
+    setVideoError(null);
     const shareText = buildFriendResultsText(clip);
-    setBusyKey(`video_${clip.channelId}`);
+    const cacheKey = `${clip.channelId}__${speed}x`;
+    const baseName = clip.fileName.replace(/\.(webm|mp4)$/i, '');
+
+    let ready = preparedClipCacheRef.current.get(cacheKey);
+    if (!ready) {
+      setBusyKey(`video_${clip.channelId}`);
+      try {
+        const encoded = await encodeVideoAtSpeed(clip.blob, speed, clip.mimeType, (p) => {
+          setEncodeProgress(Math.round(p * 100));
+        });
+        ready = buildPreparedVideo(encoded.blob, encoded.mimeType, baseName, speed);
+        allocatedUrlsRef.current.push(ready.objectUrl);
+        preparedClipCacheRef.current.set(cacheKey, ready);
+      } catch (err) {
+        const msg = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+        setVideoError(`Could not prepare video for ${clip.friendName}: ${msg}`);
+        setBusyKey(null);
+        setEncodeProgress(0);
+        return;
+      } finally {
+        setBusyKey(null);
+        setEncodeProgress(0);
+      }
+    }
 
     try {
-      const encoded = await getSpeedEncodedVideo(clip.channelId, clip.blob, clip.mimeType);
-      const baseName = clip.fileName.replace(/\.(webm|mp4)$/i, '');
-      const speedTag = speed > 1 ? `-${speed}x` : '';
-      const fileName = `${baseName}${speedTag}.${encoded.ext}`;
-      const file = new File([encoded.blob], fileName, { type: encoded.mimeType });
-
       if (
         typeof navigator !== 'undefined' &&
         typeof navigator.share === 'function' &&
         typeof navigator.canShare === 'function' &&
-        navigator.canShare({ files: [file] })
+        navigator.canShare({ files: [ready.file] })
       ) {
         await navigator.share({
-          files: [file],
+          files: [ready.file],
           title: `${getExerciseLabel(summary.exercise)} — ${clip.targetReps} reps`,
           text: shareText,
         });
@@ -143,19 +189,16 @@ export function WorkoutSummaryModal({ summary, onClose }: WorkoutSummaryModalPro
         return;
       }
 
-      // Desktop fallback: download the speed-adjusted video & copy strictly their results text
-      triggerDownload(encoded.blob, fileName);
+      downloadPreparedVideo(ready);
       if (navigator.clipboard) {
         await navigator.clipboard.writeText(shareText).catch(() => {});
       }
       setSentVideoIds((prev) => (prev.includes(clip.channelId) ? prev : [...prev, clip.channelId]));
-      showToast(`Saved ${speed > 1 ? `${speed}x ` : ''}video & copied results for ${clip.friendName}.`, 'success');
+      showToast(`Downloaded ${ready.fileName} & copied results for ${clip.friendName}.`, 'success');
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') return;
-      showToast('Could not prepare or share video. Try saving it first.', 'error');
-    } finally {
-      setBusyKey(null);
-      setEncodeProgress(0);
+      const msg = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+      setVideoError(`Could not send video to ${clip.friendName}: ${msg}`);
     }
   };
 
@@ -174,7 +217,8 @@ export function WorkoutSummaryModal({ summary, onClose }: WorkoutSummaryModalPro
       setSentResultsIds((prev) => (prev.includes(clip.channelId) ? prev : [...prev, clip.channelId]));
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') return;
-      showToast('Could not open share menu.', 'error');
+      const msg = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+      setVideoError(`Could not share results: ${msg}`);
     }
   };
 
@@ -191,8 +235,6 @@ export function WorkoutSummaryModal({ summary, onClose }: WorkoutSummaryModalPro
       // Cancelled
     }
   };
-
-  const hasVideo = Boolean(summary.fullVideoBlob);
 
   return (
     <div className="fixed inset-0 z-50 bg-[#090A0C]/92 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4">
@@ -242,13 +284,24 @@ export function WorkoutSummaryModal({ summary, onClose }: WorkoutSummaryModalPro
           </div>
         </div>
 
-        {/* Video Speed Selector + Save Video button */}
-        {hasVideo && (
+        {/* Exact inline video error banner (never swallowed!) */}
+        {videoError && (
+          <div
+            role="alert"
+            className="bg-[#FF3B30]/15 border border-[#FF3B30]/55 rounded-2xl p-3.5 flex items-start gap-2.5 text-xs text-[#FF8A80] leading-relaxed"
+          >
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-[#FF3B30]" />
+            <span className="break-words">{videoError}</span>
+          </div>
+        )}
+
+        {/* Video Speed Selector for sending clips to friends */}
+        {hasFriendVideos && (
           <div className="bg-[#191D24] border border-[#252A33] rounded-2xl p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <p className="text-xs font-semibold text-[#F4F6F8]">Video Playback Speed</p>
-              <span className="text-[11px] text-[#8F98A6]">
-                {speed === 1 ? 'Original pace' : `Exports at true ${speed}x speed`}
+              <p className="text-xs font-semibold text-[#F4F6F8]">Send Video Speed</p>
+              <span className="text-[11px] font-mono text-[#8F98A6]">
+                {speed === 1 ? 'Original pace' : `${speed}x speed`}
               </span>
             </div>
 
@@ -287,20 +340,6 @@ export function WorkoutSummaryModal({ summary, onClose }: WorkoutSummaryModalPro
                 </div>
               </div>
             )}
-
-            <button
-              type="button"
-              disabled={Boolean(busyKey)}
-              onClick={handleSaveFullVideo}
-              className="w-full min-h-[46px] rounded-xl bg-[#090A0C] border border-[#252A33] hover:border-[#C8F135] text-[#F4F6F8] font-bold text-sm inline-flex items-center justify-center gap-2 cursor-pointer transition-colors disabled:opacity-50"
-            >
-              {busyKey === 'save_full' ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Save className="w-4 h-4" />
-              )}
-              Save video{speed > 1 ? ` (${speed}x)` : ''}
-            </button>
           </div>
         )}
 
@@ -353,7 +392,7 @@ export function WorkoutSummaryModal({ summary, onClose }: WorkoutSummaryModalPro
                     </div>
 
                     <div className="grid grid-cols-2 gap-2">
-                      {clip.blob ? (
+                      {clip.blob && clip.blob.size > 0 ? (
                         <button
                           type="button"
                           disabled={Boolean(busyKey)}

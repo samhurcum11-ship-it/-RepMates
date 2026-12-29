@@ -22,6 +22,7 @@ import {
   type RepTrackerState,
 } from '../lib/poseLogic';
 import { soundEngine } from '../lib/sound';
+import { normalizeVideoFormat, pickPreferredVideoFormat } from '../lib/videoSpeed';
 import type {
   CompletedChannelClip,
   ExerciseKey,
@@ -38,20 +39,6 @@ interface WorkoutRecorderModalProps {
 }
 
 type Stage = 'setup' | 'loading' | 'positioning' | 'countdown' | 'recording' | 'saving' | 'error';
-
-function pickSupportedMimeType(): string {
-  if (typeof MediaRecorder === 'undefined') return '';
-  const candidates = [
-    'video/webm;codecs=vp9',
-    'video/webm;codecs=vp8',
-    'video/webm',
-    'video/mp4',
-  ];
-  for (const c of candidates) {
-    if (MediaRecorder.isTypeSupported(c)) return c;
-  }
-  return '';
-}
 
 export function WorkoutRecorderModal({
   exercise: initialExercise,
@@ -137,6 +124,7 @@ export function WorkoutRecorderModal({
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const mimeTypeRef = useRef<string>('');
+  const recorderErrorRef = useRef<string | null>(null);
   const rafRef = useRef<number | null>(null);
   const lastVideoTimeRef = useRef<number>(-1);
   const stageRef = useRef<Stage>('setup');
@@ -260,6 +248,7 @@ export function WorkoutRecorderModal({
 
   const startRecordingSession = useCallback(() => {
     chunksRef.current = [];
+    recorderErrorRef.current = null;
     hitChannelsRef.current.clear();
     setHitChannelIds([]);
     repStateRef.current = createInitialRepState();
@@ -273,22 +262,32 @@ export function WorkoutRecorderModal({
     const canvas = recordCanvasRef.current;
     if (canvas && typeof MediaRecorder !== 'undefined' && typeof canvas.captureStream === 'function') {
       try {
-        const mimeType = pickSupportedMimeType();
-        mimeTypeRef.current = mimeType || 'video/webm';
+        const preferred = pickPreferredVideoFormat();
+        mimeTypeRef.current = preferred.recorderMimeType;
         // Canvas video stream has NO audio track (silent video only)
         const outStream = canvas.captureStream(24);
-        const options: MediaRecorderOptions = mimeType
-          ? { mimeType, videoBitsPerSecond: 1_200_000 }
+        const options: MediaRecorderOptions = MediaRecorder.isTypeSupported(preferred.recorderMimeType)
+          ? { mimeType: preferred.recorderMimeType, videoBitsPerSecond: 1_200_000 }
           : { videoBitsPerSecond: 1_200_000 };
         const mr = new MediaRecorder(outStream, options);
+        if (mr.mimeType) {
+          mimeTypeRef.current = mr.mimeType;
+        }
         mr.ondataavailable = (ev) => {
           if (ev.data && ev.data.size > 0) {
             chunksRef.current.push(ev.data);
           }
         };
+        mr.onerror = (ev) => {
+          const e = (ev as unknown as { error?: Error }).error;
+          recorderErrorRef.current = e?.message || 'Video recorder error.';
+          console.error('MediaRecorder error:', recorderErrorRef.current);
+        };
         mr.start(250);
         recorderRef.current = mr;
       } catch (err) {
+        recorderErrorRef.current =
+          err instanceof Error ? err.message : 'MediaRecorder unavailable on this browser.';
         console.warn('MediaRecorder unavailable, continuing rep count without video:', err);
         recorderRef.current = null;
       }
@@ -579,32 +578,39 @@ export function WorkoutRecorderModal({
     const finalReps = repStateRef.current.count;
     const durationSec = Math.max(1, Math.round((Date.now() - startTimeRef.current) / 1000));
 
-    const mimeType = mimeTypeRef.current || 'video/webm';
     const mr = recorderRef.current;
+    recorderRef.current = null;
+    let negotiatedMime = mimeTypeRef.current;
+
     if (mr && mr.state !== 'inactive') {
       await new Promise<void>((resolve) => {
-        const timeout = window.setTimeout(resolve, 1200);
-        mr.onstop = () => {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
           window.clearTimeout(timeout);
           resolve();
         };
+        const timeout = window.setTimeout(finish, 6000);
+        mr.addEventListener('stop', finish, { once: true });
         try {
-          mr.requestData();
-        } catch {
-          // Ignore
-        }
-        try {
+          if (mr.mimeType) negotiatedMime = mr.mimeType;
+          // Calling stop() automatically flushes the final dataavailable chunk to mr.ondataavailable before firing 'stop'
           mr.stop();
-        } catch {
-          window.clearTimeout(timeout);
-          resolve();
+        } catch (err) {
+          recorderErrorRef.current =
+            err instanceof Error ? err.message : 'Failed to stop video recorder.';
+          finish();
         }
       });
+      if (mr.mimeType) negotiatedMime = mr.mimeType;
     }
 
     const allChunks = chunksRef.current;
-    const fullVideoBlob = allChunks.length > 0 ? new Blob(allChunks, { type: mimeType }) : null;
-    const ext = mimeType.includes('mp4') ? 'mp4' : 'webm';
+    const detectedMime = negotiatedMime || allChunks[0]?.type || mimeTypeRef.current;
+    const { cleanMimeType, ext } = normalizeVideoFormat(detectedMime);
+    const builtBlob = allChunks.length > 0 ? new Blob(allChunks, { type: cleanMimeType }) : null;
+    const fullVideoBlob = builtBlob && builtBlob.size > 0 ? builtBlob : null;
 
     const completedIds = activeTargets
       .filter((t) => finalReps >= t.targetReps)
@@ -633,12 +639,13 @@ export function WorkoutRecorderModal({
         const hitInfo = hitChannelsRef.current.get(t.channelId);
         const isHighest = t.targetReps === highestTarget;
         let clipBlob: Blob | null = null;
-        if (allChunks.length > 0) {
+        if (allChunks.length > 0 && fullVideoBlob) {
           if (isHighest || !hitInfo || hitInfo.chunkCount >= allChunks.length) {
             clipBlob = fullVideoBlob;
           } else {
             const sliceEnd = Math.max(1, Math.min(allChunks.length, hitInfo.chunkCount));
-            clipBlob = new Blob(allChunks.slice(0, sliceEnd), { type: mimeType });
+            const candidate = new Blob(allChunks.slice(0, sliceEnd), { type: cleanMimeType });
+            clipBlob = candidate.size > 0 ? candidate : fullVideoBlob;
           }
         }
         const after = outcome.channelStreaksAfter[t.channelId];
@@ -651,7 +658,7 @@ export function WorkoutRecorderModal({
           targetReps: t.targetReps,
           reachedAtSec: hitInfo?.reachedAtSec ?? durationSec,
           blob: clipBlob,
-          mimeType,
+          mimeType: cleanMimeType,
           fileName: `repmates-${slugifyFilename(t.friendName)}-${slugifyFilename(selectedExercise)}-${t.targetReps}reps.${ext}`,
           streakAfter: after?.streak ?? t.currentStreak,
           bothCompleted: after?.bothCompleted ?? false,
@@ -673,7 +680,7 @@ export function WorkoutRecorderModal({
       newBadges: outcome.newBadges,
       completedClips,
       fullVideoBlob,
-      fullVideoMimeType: mimeType,
+      fullVideoMimeType: cleanMimeType,
       encouragement: getCompletionMessage(
         outcome.isPersonalBest,
         outcome.streakExtendedChannelIds.length,
