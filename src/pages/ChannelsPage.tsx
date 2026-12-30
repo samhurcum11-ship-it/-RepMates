@@ -1,4 +1,4 @@
-import { Archive, Check, Flame, Lock, Pause, Play, Plus, Trash2, X } from 'lucide-react';
+import { Archive, Check, Flame, Lock, Pause, Play, Plus, RotateCcw, Trash2, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Avatar } from '../components/Avatar';
 import { useApp } from '../context/AppContext';
@@ -7,6 +7,7 @@ import {
   formatDateShort,
   formatFrequencyLabel,
   formatNextPeriodCountdown,
+  formatTimezoneLabel,
 } from '../lib/periods';
 import type { Channel } from '../types';
 
@@ -23,6 +24,7 @@ export function ChannelsPage({ onOpenNewChannel }: ChannelsPageProps) {
     respondToChannel,
     togglePauseChannel,
     archiveChannel,
+    restoreChannel,
     deleteChannel,
   } = useApp();
 
@@ -84,7 +86,7 @@ export function ChannelsPage({ onOpenNewChannel }: ChannelsPageProps) {
                   <div className="min-w-0 flex-1">
                     <h3 className="font-display text-2xl font-bold leading-none truncate">{ch.name}</h3>
                     <p className="text-xs text-[#8F98A6] mt-1">
-                      From {ch.creatorName} · {formatFrequencyLabel(ch.frequency, ch.customIntervalDays)} · {ch.timezone}
+                      From {ch.creatorName} · {formatFrequencyLabel(ch.frequency, ch.customIntervalDays)} · Until 12:00 AM midnight ({formatTimezoneLabel(ch.timezone)})
                     </p>
                   </div>
                 </div>
@@ -217,7 +219,7 @@ export function ChannelsPage({ onOpenNewChannel }: ChannelsPageProps) {
 
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#8F98A6]">
                     <span>
-                      Period: {formatDateShort(ch.currentPeriodKey)} – {formatDateShort(ch.currentPeriodDueDate)} · {ch.timezone}
+                      Period: {formatDateShort(ch.currentPeriodKey)} – {formatDateShort(ch.currentPeriodDueDate)} · Until 12:00 AM ({formatTimezoneLabel(ch.timezone)})
                     </span>
                     <div className="flex items-center gap-1.5">
                       <button
@@ -263,36 +265,48 @@ export function ChannelsPage({ onOpenNewChannel }: ChannelsPageProps) {
                       {partner.name} · {ch.status === 'declined' ? 'Declined' : 'Archived'} · Best streak {ch.bestStreak}
                     </p>
                   </div>
-                  {confirmDeleteId === ch.id ? (
-                    <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {ch.status === 'archived' && confirmDeleteId !== ch.id && (
                       <button
                         type="button"
-                        onClick={() => setConfirmDeleteId(null)}
-                        className="min-h-[36px] px-2.5 rounded-lg bg-[#191D24] text-xs font-semibold cursor-pointer"
+                        onClick={() => restoreChannel(ch)}
+                        className="min-h-[40px] px-3 rounded-xl bg-[#191D24] border border-[#C8F135]/45 text-[#C8F135] hover:bg-[#C8F135] hover:text-[#090A0C] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                       >
-                        Keep
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        Restore
                       </button>
+                    )}
+                    {confirmDeleteId === ch.id ? (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="min-h-[36px] px-2.5 rounded-lg bg-[#191D24] text-xs font-semibold cursor-pointer"
+                        >
+                          Keep
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await deleteChannel(ch.id);
+                            setConfirmDeleteId(null);
+                          }}
+                          className="min-h-[36px] px-2.5 rounded-lg bg-[#FF5A1F] text-white text-xs font-bold cursor-pointer"
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    ) : (
                       <button
                         type="button"
-                        onClick={async () => {
-                          await deleteChannel(ch.id);
-                          setConfirmDeleteId(null);
-                        }}
-                        className="min-h-[36px] px-2.5 rounded-lg bg-[#FF5A1F] text-white text-xs font-bold cursor-pointer"
+                        onClick={() => setConfirmDeleteId(ch.id)}
+                        aria-label={`Delete ${ch.name}`}
+                        className="min-w-[40px] min-h-[40px] rounded-xl bg-[#191D24] border border-[#252A33] text-[#8F98A6] hover:text-[#FF7A3D] flex items-center justify-center cursor-pointer"
                       >
-                        Delete
+                        <Trash2 className="w-4 h-4" />
                       </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteId(ch.id)}
-                      aria-label={`Delete ${ch.name}`}
-                      className="min-w-[40px] min-h-[40px] rounded-xl bg-[#191D24] border border-[#252A33] text-[#8F98A6] hover:text-[#FF7A3D] flex items-center justify-center cursor-pointer"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  )}
+                    )}
+                  </div>
                 </div>
               );
             })}

@@ -6,23 +6,7 @@ import { useApp } from '../context/AppContext';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { EXERCISE_LIST, getExerciseLabel } from '../lib/exercises';
 import { BADGE_DEFS } from '../lib/motivation';
-import { formatDateShort, getBrowserTimezone } from '../lib/periods';
-
-const COMMON_TIMEZONES = [
-  'UTC',
-  'America/Los_Angeles',
-  'America/Denver',
-  'America/Chicago',
-  'America/New_York',
-  'America/Toronto',
-  'Europe/London',
-  'Europe/Paris',
-  'Europe/Berlin',
-  'Asia/Tokyo',
-  'Asia/Singapore',
-  'Australia/Sydney',
-  'Pacific/Auckland',
-];
+import { formatDateShort, getBrowserTimezone, getTimezoneOptions } from '../lib/periods';
 
 interface ProfilePageProps {
   onOpenPasswordSetup?: () => void;
@@ -37,7 +21,7 @@ export function ProfilePage({ onOpenPasswordSetup }: ProfilePageProps) {
   const [saving, setSaving] = useState(false);
   const [copied, setCopied] = useState(false);
 
-  const tzOptions = Array.from(new Set([timezone, getBrowserTimezone(), ...COMMON_TIMEZONES])).sort();
+  const tzOptions = getTimezoneOptions([timezone, getBrowserTimezone()]);
   const earnedBadges = new Set(profile?.badges ?? []);
 
   const handleSave = async (e: React.FormEvent) => {
@@ -200,9 +184,9 @@ export function ProfilePage({ onOpenPasswordSetup }: ProfilePageProps) {
               onChange={(e) => setTimezone(e.target.value)}
               className="w-full min-h-[46px] bg-[#090A0C] border border-[#252A33] focus:border-[#FF5A1F] focus:outline-none rounded-xl px-3 text-sm text-[#F4F6F8]"
             >
-              {tzOptions.map((tz) => (
-                <option key={tz} value={tz}>
-                  {tz}
+              {tzOptions.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
                 </option>
               ))}
             </select>

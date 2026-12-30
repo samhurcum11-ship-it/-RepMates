@@ -623,9 +623,9 @@ service cloud.firestore {
               'creatorDonePeriod', 'friendDonePeriod', 'updatedAt'
             ])
           )
-          // Action 5: Pause, resume, or archive channel
+          // Action 5: Pause, resume, archive, or restore channel
           || (
-            existing().status in ['active', 'paused']
+            existing().status in ['active', 'paused', 'archived']
             && request.auth.uid in existing().participantIds
             && incoming().status in ['active', 'paused', 'archived']
             && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])

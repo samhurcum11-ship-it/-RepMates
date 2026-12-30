@@ -19,6 +19,64 @@ export function formatFrequencyLabel(
   return FREQUENCY_LABELS[frequency];
 }
 
+export interface TimezoneOption {
+  value: string;
+  label: string;
+}
+
+export const TIMEZONE_OPTIONS: TimezoneOption[] = [
+  { value: 'Australia/Sydney', label: 'NSW / Sydney, Canberra (AEST/AEDT)' },
+  { value: 'Australia/Melbourne', label: 'VIC / Melbourne (AEST/AEDT)' },
+  { value: 'Australia/Brisbane', label: 'QLD / Brisbane (AEST)' },
+  { value: 'Australia/Adelaide', label: 'SA / Adelaide (ACST/ACDT)' },
+  { value: 'Australia/Darwin', label: 'NT / Darwin (ACST)' },
+  { value: 'Australia/Perth', label: 'WA / Perth (AWST)' },
+  { value: 'Australia/Hobart', label: 'TAS / Hobart (AEST/AEDT)' },
+  { value: 'Pacific/Auckland', label: 'New Zealand / Auckland' },
+  { value: 'Asia/Singapore', label: 'Singapore (SGT)' },
+  { value: 'Asia/Tokyo', label: 'Japan / Tokyo (JST)' },
+  { value: 'Europe/London', label: 'UK / London (GMT/BST)' },
+  { value: 'Europe/Paris', label: 'Central Europe / Paris' },
+  { value: 'Europe/Berlin', label: 'Central Europe / Berlin' },
+  { value: 'America/New_York', label: 'US Eastern / New York' },
+  { value: 'America/Chicago', label: 'US Central / Chicago' },
+  { value: 'America/Denver', label: 'US Mountain / Denver' },
+  { value: 'America/Los_Angeles', label: 'US Pacific / Los Angeles' },
+  { value: 'America/Toronto', label: 'Canada Eastern / Toronto' },
+  { value: 'UTC', label: 'UTC' },
+];
+
+export function formatTimezoneLabel(tz: string): string {
+  const match = TIMEZONE_OPTIONS.find((opt) => opt.value === tz);
+  if (match) return match.label;
+  return tz.replace(/_/g, ' ').replace(/\//g, ' / ');
+}
+
+export function getTimezoneOptions(extraTimezones: Array<string | undefined>): TimezoneOption[] {
+  const seen = new Set<string>(TIMEZONE_OPTIONS.map((o) => o.value));
+  const extras: TimezoneOption[] = [];
+  for (const tz of extraTimezones) {
+    if (!tz || seen.has(tz) || !isValidTimezone(tz)) continue;
+    seen.add(tz);
+    extras.push({ value: tz, label: formatTimezoneLabel(tz) });
+  }
+  return [...extras, ...TIMEZONE_OPTIONS];
+}
+
+export function formatCurrentTimeInTz(timezone: string, now: Date = new Date()): string {
+  const safeTz = isValidTimezone(timezone) ? timezone : 'UTC';
+  try {
+    return new Intl.DateTimeFormat('en-AU', {
+      timeZone: safeTz,
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+    }).format(now);
+  } catch {
+    return '';
+  }
+}
+
 export function getBrowserTimezone(): string {
   try {
     return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';

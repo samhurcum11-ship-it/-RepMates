@@ -44,6 +44,7 @@ function AppShell() {
   const [activeWorkout, setActiveWorkout] = useState<{
     exercise: ExerciseKey;
     targets: SharedSetTarget[];
+    fromStreak: boolean;
   } | null>(null);
   const [workoutSummary, setWorkoutSummary] = useState<WorkoutSummaryResult | null>(null);
   const [passwordSetupDeferred, setPasswordSetupDeferred] = useState(false);
@@ -115,8 +116,12 @@ function AppShell() {
     setPage('new-channel');
   };
 
-  const handleStartWorkout = (exercise: ExerciseKey, targets: SharedSetTarget[]) => {
-    setActiveWorkout({ exercise, targets });
+  const handleStartWorkout = (
+    exercise: ExerciseKey,
+    targets: SharedSetTarget[],
+    fromStreak = false,
+  ) => {
+    setActiveWorkout({ exercise, targets, fromStreak });
   };
 
   const totalPendingAlerts = incomingFriendRequests.length + incomingChannels.length;
@@ -140,7 +145,7 @@ function AppShell() {
               const badgeCount =
                 item.key === 'friends'
                   ? incomingFriendRequests.length
-                  : item.key === 'channels'
+                  : item.key === 'channels' || item.key === 'challenges'
                     ? incomingChannels.length
                     : 0;
               return (
@@ -236,7 +241,7 @@ function AppShell() {
           const active = page === item.key || (item.key === 'channels' && page === 'new-channel');
           const hasPending =
             (item.key === 'friends' && incomingFriendRequests.length > 0) ||
-            (item.key === 'channels' && incomingChannels.length > 0) ||
+            ((item.key === 'channels' || item.key === 'challenges') && incomingChannels.length > 0) ||
             (item.key === 'home' && totalPendingAlerts > 0);
           return (
             <button
@@ -289,6 +294,7 @@ function AppShell() {
         <WorkoutRecorderModal
           exercise={activeWorkout.exercise}
           targets={activeWorkout.targets}
+          showChallengeTargets={activeWorkout.fromStreak}
           onClose={() => setActiveWorkout(null)}
           onComplete={(summary) => {
             setActiveWorkout(null);

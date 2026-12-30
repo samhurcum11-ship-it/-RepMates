@@ -1,10 +1,17 @@
-import { ArrowLeft, Check, Loader2, Users } from 'lucide-react';
+import { ArrowLeft, Check, Clock, Loader2, Users } from 'lucide-react';
 import { useState } from 'react';
 import { Avatar } from '../components/Avatar';
 import { CameraGuideDiagram } from '../components/CameraGuideVisual';
 import { useApp } from '../context/AppContext';
 import { EXERCISE_LIST } from '../lib/exercises';
-import { formatFrequencyLabel, FREQUENCY_LABELS } from '../lib/periods';
+import {
+  formatCurrentTimeInTz,
+  formatFrequencyLabel,
+  formatTimezoneLabel,
+  FREQUENCY_LABELS,
+  getBrowserTimezone,
+  getTimezoneOptions,
+} from '../lib/periods';
 import type { ChannelFrequency, ExerciseKey } from '../types';
 
 interface NewChannelPageProps {
@@ -51,8 +58,12 @@ export function NewChannelPage({
   const [increment, setIncrement] = useState(DEFAULT_INC_REPS.push_ups);
   const [frequency, setFrequency] = useState<ChannelFrequency>('daily');
   const [customDays, setCustomDays] = useState(3);
+  const [timezone, setTimezone] = useState(() => profile?.timezone || getBrowserTimezone());
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+
+  const tzOptions = getTimezoneOptions([timezone, profile?.timezone, getBrowserTimezone()]);
+  const currentTimeInSelectedTz = formatCurrentTimeInTz(timezone);
 
   const effectiveFriendUid = acceptedFriends.some((f) => f.uid === friendUid)
     ? friendUid
@@ -108,6 +119,7 @@ export function NewChannelPage({
         },
         frequency,
         customIntervalDays: frequency === 'custom' ? safeCustomDays : undefined,
+        timezone,
       });
       onCreated();
     } catch (err) {
@@ -144,7 +156,7 @@ export function NewChannelPage({
             New Challenge
           </h1>
           <p className="text-sm text-[#8F98A6] mt-1.5">
-            One exercise per challenge. Periods start on the day your friend accepts, using your time zone ({profile?.timezone || 'local'}).
+            One exercise per challenge. Both players have until 12:00 AM midnight in {formatTimezoneLabel(timezone)}.
           </p>
         </div>
       </header>
@@ -323,12 +335,36 @@ export function NewChannelPage({
             )}
           </div>
 
+          <label className="block space-y-1.5">
+            <span className="text-xs font-semibold text-[#8F98A6] flex items-center gap-1.5">
+              <Clock className="w-3.5 h-3.5 text-[#FF7A3D]" />
+              Midnight Cutoff Time Zone (12:00 AM)
+            </span>
+            <select
+              value={timezone}
+              onChange={(e) => setTimezone(e.target.value)}
+              className="w-full min-h-[48px] bg-[#090A0C] border border-[#252A33] focus:border-[#FF5A1F] focus:outline-none rounded-xl px-4 text-sm text-[#F4F6F8] cursor-pointer"
+            >
+              {tzOptions.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+            <p className="text-[11px] text-[#8F98A6]">
+              {currentTimeInSelectedTz
+                ? `Time there right now: ${currentTimeInSelectedTz}. `
+                : ''}
+              Both players have until 12:00 AM midnight in this time zone.
+            </p>
+          </label>
+
           <div className="bg-[#090A0C] border border-[#252A33] rounded-2xl p-4 text-xs text-[#8F98A6] leading-relaxed">
             <p className="text-[#F4F6F8] font-semibold mb-1">
-              {formatFrequencyLabel(frequency, customDays)} · {scheduleSummary}
+              {formatFrequencyLabel(frequency, customDays)} · {scheduleSummary} · Until 12:00 AM midnight
             </p>
             <p>
-              Periods begin on the day your friend accepts. Finish early and the challenge stays locked until the next period starts. Both must finish before the period ends to keep and grow the streak.
+              Periods begin on the day your friend accepts and reset at 12:00 AM midnight in {formatTimezoneLabel(timezone)}. Finish early and the challenge stays locked until the next period starts. Both must finish before midnight to keep and grow the streak.
             </p>
           </div>
         </section>

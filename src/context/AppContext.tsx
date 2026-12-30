@@ -33,6 +33,7 @@ import {
   evaluateChannelRollover,
   getBrowserTimezone,
   getDateKeyInTz,
+  isValidTimezone,
 } from '../lib/periods';
 import type {
   ActivityItem,
@@ -58,6 +59,7 @@ export interface CreateChannelInput {
   };
   frequency: ChannelFrequency;
   customIntervalDays?: number;
+  timezone?: string;
 }
 
 export interface RecordWorkoutInput {
@@ -112,6 +114,7 @@ interface AppContextValue {
   respondToChannel: (channel: Channel, accept: boolean) => Promise<void>;
   togglePauseChannel: (channel: Channel) => Promise<void>;
   archiveChannel: (channel: Channel) => Promise<void>;
+  restoreChannel: (channel: Channel) => Promise<void>;
   deleteChannel: (channelId: string) => Promise<void>;
   recordSharedWorkoutSet: (input: RecordWorkoutInput) => Promise<RecordWorkoutOutcome>;
   deleteActivityItem: (itemId: string) => Promise<void>;
@@ -790,7 +793,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           ? Math.max(1, Math.min(365, Math.round(rawCustomDays)))
           : undefined;
 
-      const cleanTimezone = (profile.timezone || getBrowserTimezone()).trim().slice(0, 64) || 'UTC';
+      const rawTz = input.timezone && isValidTimezone(input.timezone)
+        ? input.timezone
+        : profile.timezone || getBrowserTimezone();
+      const cleanTimezone = rawTz.trim().slice(0, 64) || 'UTC';
       const cleanName = input.name.trim().slice(0, 60) || 'Workout Challenge';
 
       const newChannel: Channel = {
@@ -987,6 +993,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         showToast(`Archived "${channel.name}".`, 'info');
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `channels/${channel.id}`);
+      }
+    },
+    [showToast],
+  );
+
+  const restoreChannel = useCallback(
+    async (channel: Channel) => {
+      try {
+        await updateDoc(doc(db, 'channels', channel.id), {
+          status: 'active',
+          updatedAt: serverTimestamp(),
+        });
+        showToast(`Restored "${channel.name}" to Streak!`, 'success');
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        console.error('restoreChannel failed:', { channelId: channel.id, err });
+        showToast(`Could not restore challenge: ${errMsg}`, 'error');
       }
     },
     [showToast],
@@ -1240,6 +1263,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       respondToChannel,
       togglePauseChannel,
       archiveChannel,
+      restoreChannel,
       deleteChannel,
       recordSharedWorkoutSet,
       deleteActivityItem,
@@ -1276,6 +1300,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       respondToChannel,
       togglePauseChannel,
       archiveChannel,
+      restoreChannel,
       deleteChannel,
       recordSharedWorkoutSet,
       deleteActivityItem,

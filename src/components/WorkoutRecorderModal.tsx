@@ -34,6 +34,7 @@ import { CameraBodyOutline, CameraGuideDiagram } from './CameraGuideVisual';
 interface WorkoutRecorderModalProps {
   exercise: ExerciseKey;
   targets: SharedSetTarget[];
+  showChallengeTargets?: boolean;
   onClose: () => void;
   onComplete: (summary: WorkoutSummaryResult) => void;
 }
@@ -43,6 +44,7 @@ type Stage = 'setup' | 'loading' | 'positioning' | 'countdown' | 'recording' | '
 export function WorkoutRecorderModal({
   exercise: initialExercise,
   targets: initialTargets,
+  showChallengeTargets = false,
   onClose,
   onComplete,
 }: WorkoutRecorderModalProps) {
@@ -96,6 +98,30 @@ export function WorkoutRecorderModal({
   }, [selectedExercise, initialExercise, initialTargets, activeChannels, uid]);
 
   const highestTarget = activeTargets.length > 0 ? activeTargets[activeTargets.length - 1].targetReps : 0;
+  const showTargets = showChallengeTargets && activeTargets.length > 0;
+
+  // When launched from Streak, only show exercise types that actually have due challenges
+  const setupExerciseOptions = useMemo(() => {
+    if (!showChallengeTargets) return EXERCISE_LIST;
+    const dueKeys = new Set<ExerciseKey>([initialExercise]);
+    for (const ch of activeChannels) {
+      if (!ch.currentPeriodKey) continue;
+      const isCreator = ch.creatorId === uid;
+      const myProgPeriod = isCreator ? ch.creatorProgressPeriod : ch.friendProgressPeriod;
+      const myDoneList =
+        myProgPeriod === ch.currentPeriodKey
+          ? isCreator
+            ? ch.creatorCompletedExercises
+            : ch.friendCompletedExercises
+          : [];
+      for (const ex of ch.exercises) {
+        if (!myDoneList.includes(ex.exercise)) {
+          dueKeys.add(ex.exercise);
+        }
+      }
+    }
+    return EXERCISE_LIST.filter((ex) => dueKeys.has(ex.key));
+  }, [showChallengeTargets, initialExercise, activeChannels, uid]);
 
   const [stage, setStage] = useState<Stage>('setup');
   const [cameraBooted, setCameraBooted] = useState(false);
@@ -153,18 +179,35 @@ export function WorkoutRecorderModal({
   }, []);
 
   // Strictly VIDEO ONLY — never request microphone/audio access!
+  // Request natural wide resolution (no forced portrait lock) so mobile cameras don't digitally zoom/crop.
   const startCamera = useCallback(
     async (mode: 'user' | 'environment') => {
       stopCameraTracks();
       const constraints: MediaStreamConstraints = {
         video: {
           facingMode: { ideal: mode },
-          width: { ideal: 720 },
-          height: { ideal: 1280 },
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
         },
         audio: false,
       };
       const stream = await navigator.mediaDevices.getUserMedia(constraints);
+      // Force widest available lens zoom if the mobile browser supports zoom constraints
+      try {
+        const videoTrack = stream.getVideoTracks()[0];
+        if (videoTrack && typeof videoTrack.getCapabilities === 'function') {
+          const caps = videoTrack.getCapabilities() as MediaTrackCapabilities & {
+            zoom?: { min: number; max: number };
+          };
+          if (caps.zoom && typeof caps.zoom.min === 'number' && caps.zoom.min < caps.zoom.max) {
+            await videoTrack.applyConstraints({
+              advanced: [{ zoom: caps.zoom.min } as MediaTrackConstraintSet],
+            });
+          }
+        }
+      } catch {
+        // Zoom constraint not supported on this device/browser — continue with default FOV
+      }
       streamRef.current = stream;
       const video = videoRef.current;
       if (video) {
@@ -215,18 +258,20 @@ export function WorkoutRecorderModal({
       if (newlyHit.length > 0) {
         soundEngine.beepChannelComplete();
         setHitChannelIds(Array.from(hitChannelsRef.current.keys()));
-        const names = newlyHit.map((n) => n.friendName).join(', ');
-        const remaining = activeTargets.filter((t) => !hitChannelsRef.current.has(t.channelId));
-        if (remaining.length > 0) {
-          setMilestoneBanner(
-            `${names}'s set complete! Keep going for ${remaining[0].friendName} (${remaining[0].targetReps}).`,
-          );
-        } else {
-          setMilestoneBanner('All targets hit! Keep going for a PB or tap Finish.');
+        if (showChallengeTargets) {
+          const names = newlyHit.map((n) => n.friendName).join(', ');
+          const remaining = activeTargets.filter((t) => !hitChannelsRef.current.has(t.channelId));
+          if (remaining.length > 0) {
+            setMilestoneBanner(
+              `${names}'s set complete! Keep going for ${remaining[0].friendName} (${remaining[0].targetReps}).`,
+            );
+          } else {
+            setMilestoneBanner('All targets hit! Keep going for a PB or tap Finish.');
+          }
         }
       }
     },
-    [activeTargets],
+    [activeTargets, showChallengeTargets],
   );
 
   const registerRep = useCallback(() => {
@@ -421,8 +466,8 @@ export function WorkoutRecorderModal({
       const landmarker = landmarkerRef.current;
 
       if (video && video.readyState >= 2 && overlay && recCanvas) {
-        const vw = video.videoWidth || 720;
-        const vh = video.videoHeight || 1280;
+        const vw = video.videoWidth || 1280;
+        const vh = video.videoHeight || 720;
         if (overlay.width !== vw || overlay.height !== vh) {
           overlay.width = vw;
           overlay.height = vh;
@@ -695,6 +740,7 @@ export function WorkoutRecorderModal({
   };
 
   const nextTarget = activeTargets.find((t) => repCount < t.targetReps);
+  const visibleNextTarget = showTargets ? nextTarget : undefined;
 
   // ---------- Stage 0: Pre-filming Exercise Picker + Camera Setup Guide ----------
   if (stage === 'setup') {
@@ -734,8 +780,16 @@ export function WorkoutRecorderModal({
               <p className="text-xs font-semibold text-[#8F98A6]">
                 1. Confirm Exercise for AI Tracking
               </p>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                {EXERCISE_LIST.map((ex) => {
+              <div
+                className={`grid gap-2 ${
+                  setupExerciseOptions.length === 1
+                    ? 'grid-cols-1'
+                    : setupExerciseOptions.length === 2
+                      ? 'grid-cols-2'
+                      : 'grid-cols-2 sm:grid-cols-4'
+                }`}
+              >
+                {setupExerciseOptions.map((ex) => {
                   const selected = selectedExercise === ex.key;
                   return (
                     <button
@@ -772,8 +826,8 @@ export function WorkoutRecorderModal({
               </p>
             </div>
 
-            {/* All due streak friends for this exercise & workout target */}
-            {activeTargets.length > 0 && (
+            {/* All due streak friends for this exercise & workout target (Streak-only) */}
+            {showTargets && (
               <div className="bg-[#12151A] border border-[#C8F135]/40 rounded-2xl p-4 space-y-3">
                 <div className="flex items-baseline justify-between gap-2">
                   <p className="text-xs font-semibold text-[#C8F135]">
@@ -837,8 +891,8 @@ export function WorkoutRecorderModal({
               {getExerciseLabel(selectedExercise)}
             </h2>
             <p className="text-xs text-[#8F98A6] truncate mt-0.5">
-              {activeTargets.length > 0
-                ? `${activeTargets.length} shared ${activeTargets.length === 1 ? 'target' : 'targets'} · Top ${highestTarget}`
+              {showTargets
+                ? `${activeTargets.length} challenge ${activeTargets.length === 1 ? 'target' : 'targets'} · Top ${highestTarget}`
                 : 'Solo tracked set'} · Video only
             </p>
           </div>
@@ -872,11 +926,11 @@ export function WorkoutRecorderModal({
           playsInline
           muted
           autoPlay
-          className={`absolute inset-0 w-full h-full object-cover ${facingMode === 'user' ? '-scale-x-100' : ''}`}
+          className={`absolute inset-0 w-full h-full object-contain ${facingMode === 'user' ? '-scale-x-100' : ''}`}
         />
         <canvas
           ref={overlayCanvasRef}
-          className="absolute inset-0 w-full h-full object-cover pointer-events-none"
+          className="absolute inset-0 w-full h-full object-contain pointer-events-none"
         />
         <canvas ref={recordCanvasRef} className="hidden" />
 
@@ -897,11 +951,12 @@ export function WorkoutRecorderModal({
         <div className="absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-[#090A0C]/80 to-transparent pointer-events-none" />
         <div className="absolute inset-x-0 bottom-0 h-56 bg-gradient-to-t from-[#090A0C]/95 via-[#090A0C]/65 to-transparent pointer-events-none" />
 
-        {/* Shared set target strip (top) */}
-        {activeTargets.length > 0 && stage !== 'error' && (
+        {/* Shared set target strip (top) — shown only when started from Streak */}
+        {showTargets && stage !== 'error' && (
           <div className="absolute top-3 left-3 right-3 flex items-center gap-2 overflow-x-auto pb-1 z-10">
             {activeTargets.map((t) => {
               const done = hitChannelIds.includes(t.channelId) || repCount >= t.targetReps;
+              const left = Math.max(0, t.targetReps - repCount);
               return (
                 <div
                   key={t.channelId}
@@ -914,7 +969,9 @@ export function WorkoutRecorderModal({
                   {done && <CheckCircle2 className="w-3.5 h-3.5" />}
                   <span>{t.friendName}</span>
                   <span className="text-[#8F98A6]">·</span>
-                  <span className="font-mono tabular-nums">{t.targetReps}</span>
+                  <span className="font-mono tabular-nums">
+                    {done ? `${t.targetReps} done` : `${repCount}/${t.targetReps} (${left} left)`}
+                  </span>
                 </div>
               );
             })}
@@ -1005,7 +1062,7 @@ export function WorkoutRecorderModal({
               </div>
             )}
 
-            {milestoneBanner && !badRepMessage && (
+            {showTargets && milestoneBanner && !badRepMessage && (
               <div className="bg-[#C8F135] text-[#090A0C] font-bold text-sm px-4 py-2.5 rounded-xl flex items-center justify-center gap-2 animate-celebrate-pop">
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
                 <span>{milestoneBanner}</span>
@@ -1027,13 +1084,15 @@ export function WorkoutRecorderModal({
                     {repCount}
                   </span>
                   <span className="font-display text-2xl font-bold text-[#8F98A6]">
-                    {nextTarget ? `/ ${nextTarget.targetReps}` : 'REPS'}
+                    {visibleNextTarget ? `/ ${visibleNextTarget.targetReps}` : 'REPS'}
                   </span>
                 </div>
                 <p className="text-sm font-medium text-[#F4F6F8] mt-1">{formCue}</p>
                 <p className="text-xs text-[#8F98A6] font-mono tabular-nums mt-0.5">
                   Recording {Math.floor(elapsedSec / 60)}:{String(elapsedSec % 60).padStart(2, '0')}
-                  {nextTarget ? ` · ${nextTarget.targetReps - repCount} left for ${nextTarget.friendName}` : ''}
+                  {visibleNextTarget
+                    ? ` · ${visibleNextTarget.targetReps - repCount} left for ${visibleNextTarget.friendName}`
+                    : ''}
                 </p>
               </div>
 
