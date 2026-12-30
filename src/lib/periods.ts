@@ -1,4 +1,4 @@
-import type { Channel, ChannelExerciseConfig, ChannelFrequency } from '../types';
+import type { Channel, ChannelExerciseConfig, ChannelFrequency, ExerciseKey, WorkoutRecord } from '../types';
 
 export const FREQUENCY_LABELS: Record<ChannelFrequency, string> = {
   daily: 'Daily',
@@ -321,6 +321,70 @@ export interface ChannelRolloverPatch {
   friendCompletedExercises: string[];
   creatorDonePeriod: string;
   friendDonePeriod: string;
+  creatorRepsDone: number;
+  friendRepsDone: number;
+}
+
+export function isChannelPeriodExpired(
+  channel: Pick<Channel, 'currentPeriodKey' | 'currentPeriodDueDate' | 'timezone'>,
+  nowMs: number = Date.now(),
+): boolean {
+  if (!channel.currentPeriodKey || !channel.currentPeriodDueDate) return false;
+  return nowMs > getEndOfDayTimestampInTz(channel.currentPeriodDueDate, channel.timezone);
+}
+
+export function getStoredRepsForMember(channel: Channel, isCreator: boolean): number {
+  const progPeriod = isCreator ? channel.creatorProgressPeriod : channel.friendProgressPeriod;
+  if (progPeriod !== channel.currentPeriodKey) return 0;
+  const raw = isCreator ? channel.creatorRepsDone : channel.friendRepsDone;
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) {
+    return Math.round(raw);
+  }
+  const doneList = isCreator ? channel.creatorCompletedExercises : channel.friendCompletedExercises;
+  if (doneList.length > 0) {
+    return channel.exercises
+      .filter((e) => doneList.includes(e.exercise))
+      .reduce((sum, e) => sum + e.currentReps, 0);
+  }
+  return 0;
+}
+
+function getWorkoutDate(ts: unknown): Date | null {
+  if (!ts) return null;
+  if (ts instanceof Date) return Number.isNaN(ts.getTime()) ? null : ts;
+  const obj = ts as { toDate?: () => Date; seconds?: number };
+  if (typeof obj.toDate === 'function') {
+    const d = obj.toDate();
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  if (typeof obj.seconds === 'number') {
+    const d = new Date(obj.seconds * 1000);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  return null;
+}
+
+/**
+ * Total reps logged in `workouts` for `exercise` inside the channel's active period window
+ * (in the channel creator's timezone). Used to credit already-done reps toward newly started challenges.
+ */
+export function getWorkoutRepsInChannelPeriod(
+  channel: Pick<Channel, 'currentPeriodKey' | 'currentPeriodDueDate' | 'timezone'>,
+  exercise: ExerciseKey,
+  workouts: WorkoutRecord[],
+): number {
+  if (!channel.currentPeriodKey || !channel.currentPeriodDueDate) return 0;
+  let sum = 0;
+  for (const w of workouts) {
+    if (w.exercise !== exercise) continue;
+    const d = getWorkoutDate(w.createdAt);
+    const wDateKey = d ? getDateKeyInTz(d, channel.timezone) : w.dateKey;
+    if (!wDateKey) continue;
+    if (wDateKey >= channel.currentPeriodKey && wDateKey <= channel.currentPeriodDueDate) {
+      sum += Math.max(0, Math.round(w.reps || 0));
+    }
+  }
+  return sum;
 }
 
 /**
@@ -383,5 +447,7 @@ export function evaluateChannelRollover(
     friendCompletedExercises: [],
     creatorDonePeriod: '',
     friendDonePeriod: '',
+    creatorRepsDone: 0,
+    friendRepsDone: 0,
   };
 }

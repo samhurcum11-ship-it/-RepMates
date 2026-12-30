@@ -9,6 +9,8 @@ import {
   formatNextPeriodCountdown,
   formatTimeLeft,
   formatTimezoneLabel,
+  getStoredRepsForMember,
+  isChannelPeriodExpired,
 } from '../lib/periods';
 import type { ExerciseKey, SharedSetTarget } from '../types';
 
@@ -73,17 +75,18 @@ export function ChallengesPage({ onStartWorkout, onOpenNewChannel }: ChallengesP
           : [];
 
       const totalTargetReps = ch.exercises.reduce((sum, e) => sum + e.currentReps, 0);
-      const myDoneReps = ch.exercises
-        .filter((e) => myCompletedExercises.includes(e.exercise))
-        .reduce((sum, e) => sum + e.currentReps, 0);
-      const friendDoneReps = ch.exercises
-        .filter((e) => friendCompletedExercises.includes(e.exercise))
-        .reduce((sum, e) => sum + e.currentReps, 0);
-
-      const repsLeft = Math.max(0, totalTargetReps - myDoneReps);
       const myDoneAll = ch.exercises.every((e) => myCompletedExercises.includes(e.exercise));
       const friendDoneAll = ch.exercises.every((e) => friendCompletedExercises.includes(e.exercise));
+      const myDoneReps = myDoneAll
+        ? totalTargetReps
+        : Math.min(totalTargetReps, getStoredRepsForMember(ch, isCreator));
+      const friendDoneReps = friendDoneAll
+        ? totalTargetReps
+        : Math.min(totalTargetReps, getStoredRepsForMember(ch, !isCreator));
+
+      const repsLeft = Math.max(0, totalTargetReps - myDoneReps);
       const bothDone = myDoneAll && friendDoneAll;
+      const isExpired = isChannelPeriodExpired(ch, nowMs);
       const timeLeft = formatTimeLeft(ch.currentPeriodDueDate, ch.timezone, nowMs);
       const nextPeriod = formatNextPeriodCountdown(ch.currentPeriodDueDate, ch.timezone, nowMs);
 
@@ -101,6 +104,7 @@ export function ChallengesPage({ onStartWorkout, onOpenNewChannel }: ChallengesP
         myDoneAll,
         friendDoneAll,
         bothDone,
+        isExpired,
         timeLeft,
         nextPeriod,
       };
@@ -111,9 +115,12 @@ export function ChallengesPage({ onStartWorkout, onOpenNewChannel }: ChallengesP
     const map = new Map<ExerciseKey, SharedSetTarget[]>();
     for (const item of enriched) {
       const ch = item.channel;
-      if (!ch.currentPeriodKey) continue;
+      if (!ch.currentPeriodKey || item.isExpired) continue;
       for (const ex of ch.exercises) {
         if (item.myCompletedExercises.includes(ex.exercise)) continue;
+        const alreadyDone = Math.min(ex.currentReps, item.myDoneReps);
+        const remaining = Math.max(0, ex.currentReps - alreadyDone);
+        if (remaining === 0) continue;
         const arr = map.get(ex.exercise) ?? [];
         arr.push({
           channelId: ch.id,
@@ -121,7 +128,9 @@ export function ChallengesPage({ onStartWorkout, onOpenNewChannel }: ChallengesP
           friendId: item.friendId,
           friendName: item.friendName,
           friendPhoto: item.friendPhoto,
-          targetReps: ex.currentReps,
+          targetReps: remaining,
+          totalTargetReps: ex.currentReps,
+          alreadyDoneReps: alreadyDone,
           currentStreak: ch.streak,
           periodKey: ch.currentPeriodKey,
         });
@@ -429,13 +438,17 @@ export function ChallengesPage({ onStartWorkout, onOpenNewChannel }: ChallengesP
                               </span>
                             </p>
                             <p className="text-xs text-[#8F98A6]">
-                              You: {myDone ? 'Done' : 'Remaining'} · {item.friendName}: {friendDone ? 'Done' : 'Waiting'}
+                              You: {myDone ? 'Done' : `${item.myDoneReps}/${ex.currentReps} (${Math.max(0, ex.currentReps - item.myDoneReps)} left)`} · {item.friendName}: {friendDone ? 'Done' : `${item.friendDoneReps}/${ex.currentReps}`}
                             </p>
                           </div>
                           {myDone ? (
                             <span className="inline-flex items-center gap-1 text-xs font-bold text-[#C8F135] shrink-0">
                               <Lock className="w-3.5 h-3.5" />
                               Locked
+                            </span>
+                          ) : item.isExpired ? (
+                            <span className="text-xs font-bold text-[#FF7A3D] shrink-0">
+                              Time up
                             </span>
                           ) : (
                             <button
@@ -553,13 +566,17 @@ export function ChallengesPage({ onStartWorkout, onOpenNewChannel }: ChallengesP
                       </p>
                       <p className="text-xs text-[#8F98A6] mt-1.5 truncate">
                         {group.targets
-                          .map((t) => `${t.friendName} (${t.targetReps} reps)`)
+                          .map((t) =>
+                            (t.alreadyDoneReps ?? 0) > 0
+                              ? `${t.friendName} (${t.targetReps} left)`
+                              : `${t.friendName} (${t.targetReps} reps)`,
+                          )
                           .join(' · ')}
                       </p>
                     </div>
                     <div className="shrink-0 text-right">
                       <span className="font-mono text-sm font-bold text-[#C8F135] tabular-nums block">
-                        {topReps} reps
+                        {topReps} left
                       </span>
                       <span className="text-[11px] font-semibold text-[#FF7A3D] inline-flex items-center gap-1">
                         <Camera className="w-3 h-3" />

@@ -306,13 +306,16 @@ service cloud.firestore {
           'currentPeriodDueDate', 'lastEvaluatedPeriodKey', 'streakCreditedPeriod',
           'creatorProgressPeriod', 'friendProgressPeriod',
           'creatorCompletedExercises', 'friendCompletedExercises',
-          'creatorDonePeriod', 'friendDonePeriod', 'totalCompletedPeriods',
+          'creatorDonePeriod', 'friendDonePeriod',
+          'creatorRepsDone', 'friendRepsDone', 'totalCompletedPeriods',
           'createdAt', 'updatedAt'
         ])
         && isValidChannelStatus(data.status)
         && data.streak is int && data.streak >= 0 && data.streak <= 100000
         && data.bestStreak is int && data.bestStreak >= 0 && data.bestStreak <= 100000
         && data.totalCompletedPeriods is int && data.totalCompletedPeriods >= 0 && data.totalCompletedPeriods <= 100000
+        && (!data.keys().hasAny(['creatorRepsDone']) || (data.creatorRepsDone is int && data.creatorRepsDone >= 0 && data.creatorRepsDone <= 100000))
+        && (!data.keys().hasAny(['friendRepsDone']) || (data.friendRepsDone is int && data.friendRepsDone >= 0 && data.friendRepsDone <= 100000))
         && data.exercises is list && data.exercises.size() >= 1 && data.exercises.size() <= 8
         && data.creatorCompletedExercises is list && data.creatorCompletedExercises.size() <= 8
         && data.friendCompletedExercises is list && data.friendCompletedExercises.size() <= 8
@@ -577,7 +580,7 @@ service cloud.firestore {
               )
             )
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'creatorProgressPeriod', 'creatorCompletedExercises', 'creatorDonePeriod',
+              'creatorProgressPeriod', 'creatorCompletedExercises', 'creatorDonePeriod', 'creatorRepsDone',
               'streak', 'bestStreak', 'streakCreditedPeriod', 'totalCompletedPeriods', 'updatedAt'
             ])
           )
@@ -599,7 +602,7 @@ service cloud.firestore {
               )
             )
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'friendProgressPeriod', 'friendCompletedExercises', 'friendDonePeriod',
+              'friendProgressPeriod', 'friendCompletedExercises', 'friendDonePeriod', 'friendRepsDone',
               'streak', 'bestStreak', 'streakCreditedPeriod', 'totalCompletedPeriods', 'updatedAt'
             ])
           )
@@ -620,7 +623,7 @@ service cloud.firestore {
               'currentPeriodKey', 'currentPeriodDueDate', 'lastEvaluatedPeriodKey',
               'exercises', 'streak', 'creatorProgressPeriod', 'friendProgressPeriod',
               'creatorCompletedExercises', 'friendCompletedExercises',
-              'creatorDonePeriod', 'friendDonePeriod', 'updatedAt'
+              'creatorDonePeriod', 'friendDonePeriod', 'creatorRepsDone', 'friendRepsDone', 'updatedAt'
             ])
           )
           // Action 5: Pause, resume, archive, or restore channel

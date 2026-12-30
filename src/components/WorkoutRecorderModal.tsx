@@ -22,6 +22,7 @@ import {
   type RepTrackerState,
 } from '../lib/poseLogic';
 import { soundEngine } from '../lib/sound';
+import { getStoredRepsForMember, isChannelPeriodExpired } from '../lib/periods';
 import { normalizeVideoFormat, pickPreferredVideoFormat } from '../lib/videoSpeed';
 import type {
   CompletedChannelClip,
@@ -55,13 +56,15 @@ export function WorkoutRecorderModal({
   const [selectedExercise, setSelectedExercise] = useState<ExerciseKey>(initialExercise);
   const spec = EXERCISES[selectedExercise];
 
-  // Always include EVERY active due channel for the selected exercise (one workout counts for all of them!)
+  // Always include EVERY active non-expired due channel for the selected exercise (one workout counts for all of them!)
   const activeTargets = useMemo<SharedSetTarget[]>(() => {
     const matched: SharedSetTarget[] = [];
     const seenIds = new Set<string>();
+    const nowMs = Date.now();
 
     for (const ch of activeChannels) {
-      if (!ch.currentPeriodKey) continue;
+      if (!ch.currentPeriodKey || !ch.currentPeriodDueDate) continue;
+      if (isChannelPeriodExpired(ch, nowMs)) continue;
       const isCreator = ch.creatorId === uid;
       const myProgPeriod = isCreator ? ch.creatorProgressPeriod : ch.friendProgressPeriod;
       const myDoneList =
@@ -70,9 +73,12 @@ export function WorkoutRecorderModal({
             ? ch.creatorCompletedExercises
             : ch.friendCompletedExercises
           : [];
+      const alreadyDone = getStoredRepsForMember(ch, isCreator);
       for (const ex of ch.exercises) {
         if (ex.exercise !== selectedExercise) continue;
         if (myDoneList.includes(ex.exercise)) continue;
+        const remaining = Math.max(0, ex.currentReps - alreadyDone);
+        if (remaining === 0) continue;
         seenIds.add(ch.id);
         matched.push({
           channelId: ch.id,
@@ -80,7 +86,9 @@ export function WorkoutRecorderModal({
           friendId: isCreator ? ch.friendId : ch.creatorId,
           friendName: isCreator ? ch.friendName : ch.creatorName,
           friendPhoto: isCreator ? ch.friendPhoto : ch.creatorPhoto,
-          targetReps: ex.currentReps,
+          targetReps: remaining,
+          totalTargetReps: ex.currentReps,
+          alreadyDoneReps: alreadyDone,
           currentStreak: ch.streak,
           periodKey: ch.currentPeriodKey,
         });
@@ -104,8 +112,10 @@ export function WorkoutRecorderModal({
   const setupExerciseOptions = useMemo(() => {
     if (!showChallengeTargets) return EXERCISE_LIST;
     const dueKeys = new Set<ExerciseKey>([initialExercise]);
+    const nowMs = Date.now();
     for (const ch of activeChannels) {
-      if (!ch.currentPeriodKey) continue;
+      if (!ch.currentPeriodKey || !ch.currentPeriodDueDate) continue;
+      if (isChannelPeriodExpired(ch, nowMs)) continue;
       const isCreator = ch.creatorId === uid;
       const myProgPeriod = isCreator ? ch.creatorProgressPeriod : ch.friendProgressPeriod;
       const myDoneList =
@@ -834,24 +844,28 @@ export function WorkoutRecorderModal({
                     Due Streak Friends ({activeTargets.length})
                   </p>
                   <p className="font-mono text-sm font-bold text-[#F4F6F8] tabular-nums">
-                    Workout target: {highestTarget} reps
+                    {highestTarget} reps left
                   </p>
                 </div>
                 <div className="divide-y divide-[#252A33] border-t border-[#252A33]">
-                  {activeTargets.map((t) => (
-                    <div key={t.channelId} className="py-2 flex items-center justify-between gap-3 text-sm">
-                      <div className="min-w-0">
-                        <p className="font-semibold text-[#F4F6F8] truncate">{t.friendName}</p>
-                        <p className="text-xs text-[#8F98A6] truncate">{t.channelName}</p>
+                  {activeTargets.map((t) => {
+                    const already = t.alreadyDoneReps ?? 0;
+                    const total = t.totalTargetReps ?? t.targetReps;
+                    return (
+                      <div key={t.channelId} className="py-2 flex items-center justify-between gap-3 text-sm">
+                        <div className="min-w-0">
+                          <p className="font-semibold text-[#F4F6F8] truncate">{t.friendName}</p>
+                          <p className="text-xs text-[#8F98A6] truncate">{t.channelName}</p>
+                        </div>
+                        <span className="font-mono text-xs font-bold text-[#C8F135] tabular-nums shrink-0">
+                          {already > 0 ? `${t.targetReps} left (${already}/${total})` : `${t.targetReps} reps`}
+                        </span>
                       </div>
-                      <span className="font-mono text-xs font-bold text-[#C8F135] tabular-nums shrink-0">
-                        {t.targetReps} reps
-                      </span>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
                 <p className="text-[11px] text-[#8F98A6]">
-                  One workout counts for all of them. Each friend only receives their own reps and results. Videos are never saved in the app — only your workout summary appears in Activity.
+                  You can stop anytime — every rep saves and counts toward all matching challenges until 12:00 AM midnight in each challenge&apos;s time zone. Videos are never saved in the app.
                 </p>
               </div>
             )}
@@ -955,8 +969,11 @@ export function WorkoutRecorderModal({
         {showTargets && stage !== 'error' && (
           <div className="absolute top-3 left-3 right-3 flex items-center gap-2 overflow-x-auto pb-1 z-10">
             {activeTargets.map((t) => {
+              const already = t.alreadyDoneReps ?? 0;
+              const total = t.totalTargetReps ?? t.targetReps;
+              const doneNow = already + repCount;
               const done = hitChannelIds.includes(t.channelId) || repCount >= t.targetReps;
-              const left = Math.max(0, t.targetReps - repCount);
+              const left = Math.max(0, total - doneNow);
               return (
                 <div
                   key={t.channelId}
@@ -970,7 +987,7 @@ export function WorkoutRecorderModal({
                   <span>{t.friendName}</span>
                   <span className="text-[#8F98A6]">·</span>
                   <span className="font-mono tabular-nums">
-                    {done ? `${t.targetReps} done` : `${repCount}/${t.targetReps} (${left} left)`}
+                    {done ? `${total} done` : `${doneNow}/${total} (${left} left)`}
                   </span>
                 </div>
               );

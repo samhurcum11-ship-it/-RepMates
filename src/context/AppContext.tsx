@@ -33,6 +33,9 @@ import {
   evaluateChannelRollover,
   getBrowserTimezone,
   getDateKeyInTz,
+  getStoredRepsForMember,
+  getWorkoutRepsInChannelPeriod,
+  isChannelPeriodExpired,
   isValidTimezone,
 } from '../lib/periods';
 import type {
@@ -206,6 +209,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const toastTimerRef = useRef<number | null>(null);
   const rolloverAttemptedRef = useRef<Set<string>>(new Set());
+  const retroSyncAttemptedRef = useRef<Set<string>>(new Set());
 
   const showToast = useCallback((message: string, tone: 'success' | 'info' | 'error' = 'info') => {
     setToast({ message, tone });
@@ -462,12 +466,93 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         friendCompletedExercises: patch.friendCompletedExercises,
         creatorDonePeriod: patch.creatorDonePeriod,
         friendDonePeriod: patch.friendDonePeriod,
+        creatorRepsDone: patch.creatorRepsDone,
+        friendRepsDone: patch.friendRepsDone,
         updatedAt: serverTimestamp(),
       }).catch((err) => {
         console.warn('Channel rollover skipped (may have already been updated by friend):', err);
       });
     }
   }, [uid, channels]);
+
+  // Auto-credit reps already logged in `workouts` during an active, non-expired challenge's period
+  // (e.g. did 5 push-ups with Friend A, then started a 3 push-up challenge with Friend B -> instantly done!)
+  useEffect(() => {
+    if (!uid || channels.length === 0 || workouts.length === 0) return;
+
+    const nowMs = Date.now();
+    for (const ch of channels) {
+      if (ch.status !== 'active' || !ch.currentPeriodKey || !ch.currentPeriodDueDate) continue;
+      if (isChannelPeriodExpired(ch, nowMs)) continue;
+
+      const exCfg = ch.exercises[0];
+      if (!exCfg) continue;
+
+      const isCreator = ch.creatorId === uid;
+      const myProgressPeriod = isCreator ? ch.creatorProgressPeriod : ch.friendProgressPeriod;
+      const myCompletedList =
+        myProgressPeriod === ch.currentPeriodKey
+          ? [...(isCreator ? ch.creatorCompletedExercises : ch.friendCompletedExercises)]
+          : [];
+
+      if (myCompletedList.includes(exCfg.exercise)) continue;
+
+      const storedReps = getStoredRepsForMember(ch, isCreator);
+      const workoutReps = Math.min(100000, getWorkoutRepsInChannelPeriod(ch, exCfg.exercise, workouts));
+      if (workoutReps <= storedReps) continue;
+
+      const attemptKey = `${ch.id}:${ch.currentPeriodKey}:${workoutReps}`;
+      if (retroSyncAttemptedRef.current.has(attemptKey)) continue;
+      retroSyncAttemptedRef.current.add(attemptKey);
+
+      const completedNow = workoutReps >= exCfg.currentReps;
+      const nextCompletedList = completedNow
+        ? Array.from(new Set([...myCompletedList, exCfg.exercise])).slice(0, 8)
+        : myCompletedList;
+      const allDoneForMe = ch.exercises.every((e) => nextCompletedList.includes(e.exercise));
+      const otherDonePeriod = isCreator ? ch.friendDonePeriod : ch.creatorDonePeriod;
+      const bothDoneNow = allDoneForMe && otherDonePeriod === ch.currentPeriodKey;
+      const shouldCreditStreak = bothDoneNow && ch.streakCreditedPeriod !== ch.currentPeriodKey;
+
+      const patch: Record<string, unknown> = {
+        updatedAt: serverTimestamp(),
+      };
+      if (isCreator) {
+        patch.creatorProgressPeriod = ch.currentPeriodKey;
+        patch.creatorCompletedExercises = nextCompletedList;
+        patch.creatorRepsDone = workoutReps;
+        patch.creatorDonePeriod = allDoneForMe ? ch.currentPeriodKey : ch.creatorDonePeriod;
+      } else {
+        patch.friendProgressPeriod = ch.currentPeriodKey;
+        patch.friendCompletedExercises = nextCompletedList;
+        patch.friendRepsDone = workoutReps;
+        patch.friendDonePeriod = allDoneForMe ? ch.currentPeriodKey : ch.friendDonePeriod;
+      }
+      if (shouldCreditStreak) {
+        const nextStreak = ch.streak + 1;
+        patch.streak = nextStreak;
+        patch.bestStreak = Math.max(ch.bestStreak, nextStreak);
+        patch.streakCreditedPeriod = ch.currentPeriodKey;
+        patch.totalCompletedPeriods = ch.totalCompletedPeriods + 1;
+      }
+
+      updateDoc(doc(db, 'channels', ch.id), patch)
+        .then(() => {
+          if (completedNow) {
+            showToast(`Your earlier reps counted — "${ch.name}" is complete!`, 'success');
+          } else {
+            showToast(
+              `Counted ${workoutReps}/${exCfg.currentReps} earlier reps toward "${ch.name}".`,
+              'info',
+            );
+          }
+        })
+        .catch((err) => {
+          console.warn('Retroactive rep sync skipped:', err);
+          retroSyncAttemptedRef.current.delete(attemptKey);
+        });
+    }
+  }, [uid, channels, workouts, showToast]);
 
   // Derived collections
   const acceptedFriends = useMemo<FriendSummary[]>(() => {
@@ -614,6 +699,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
     await logOut();
     rolloverAttemptedRef.current.clear();
+    retroSyncAttemptedRef.current.clear();
   }, [firebaseUser?.uid]);
 
   const sendFriendRequestByCode = useCallback(
@@ -1047,10 +1133,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
       const batch = writeBatch(db);
       const actuallyCompletedIds: string[] = [];
+      const nowMs = Date.now();
+      const addedReps = Math.max(0, Math.round(input.totalReps));
 
-      for (const channelId of input.completedChannelIds) {
-        const ch = channels.find((c) => c.id === channelId);
-        if (!ch || ch.status !== 'active' || !ch.currentPeriodKey) continue;
+      // Apply these reps to EVERY active, non-expired challenge matching this exercise
+      // (both cumulative partial sets like 20/100 and cross-friend shared credit!).
+      for (const ch of channels) {
+        if (ch.status !== 'active' || !ch.currentPeriodKey || !ch.currentPeriodDueDate) continue;
+        // Strict deadline check: reps after midnight in the challenge's timezone cannot count!
+        if (isChannelPeriodExpired(ch, nowMs)) continue;
 
         const exCfg = ch.exercises.find((e) => e.exercise === input.exercise);
         if (!exCfg) continue;
@@ -1062,10 +1153,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             ? [...(isCreator ? ch.creatorCompletedExercises : ch.friendCompletedExercises)]
             : [];
 
-        // Enforce "each challenge can only be completed once per period"
+        // Already finished this exercise for this period — locked until next period
         if (myCompletedList.includes(input.exercise)) continue;
 
-        myCompletedList.push(input.exercise);
+        const prevRepsDone = getStoredRepsForMember(ch, isCreator);
+        const nextRepsDone = Math.min(100000, prevRepsDone + addedReps);
+        const completedNow = nextRepsDone >= exCfg.currentReps;
+
+        if (completedNow) {
+          myCompletedList.push(input.exercise);
+        }
+
         const allDoneForMe = ch.exercises.every((e) => myCompletedList.includes(e.exercise));
         const otherDonePeriod = isCreator ? ch.friendDonePeriod : ch.creatorDonePeriod;
         const bothDoneNow = allDoneForMe && otherDonePeriod === ch.currentPeriodKey;
@@ -1079,9 +1177,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           streakExtendedChannelIds.push(ch.id);
         }
         updatedBestStreakCandidates.push(nextBest);
-        channelStreaksAfter[ch.id] = { streak: nextStreak, bothCompleted: bothDoneNow };
-        actuallyCompletedIds.push(ch.id);
-        completedChannelNames.push(ch.name);
+
+        if (completedNow) {
+          channelStreaksAfter[ch.id] = { streak: nextStreak, bothCompleted: bothDoneNow };
+          actuallyCompletedIds.push(ch.id);
+          completedChannelNames.push(ch.name);
+        }
 
         const patch: Record<string, unknown> = {
           updatedAt: serverTimestamp(),
@@ -1090,10 +1191,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (isCreator) {
           patch.creatorProgressPeriod = ch.currentPeriodKey;
           patch.creatorCompletedExercises = myCompletedList.slice(0, 8);
+          patch.creatorRepsDone = nextRepsDone;
           patch.creatorDonePeriod = allDoneForMe ? ch.currentPeriodKey : ch.creatorDonePeriod;
         } else {
           patch.friendProgressPeriod = ch.currentPeriodKey;
           patch.friendCompletedExercises = myCompletedList.slice(0, 8);
+          patch.friendRepsDone = nextRepsDone;
           patch.friendDonePeriod = allDoneForMe ? ch.currentPeriodKey : ch.friendDonePeriod;
         }
 
@@ -1113,7 +1216,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           userId: uid,
           userName: profile.displayName,
           exercise: input.exercise,
-          repsCompleted: Math.max(1, Math.round(input.totalReps)),
+          repsCompleted: Math.max(1, addedReps),
           targetReps: exCfg.currentReps,
           periodKey: ch.currentPeriodKey,
           durationSec: Math.max(0, Math.min(7200, Math.round(input.durationSec))),

@@ -112,6 +112,8 @@ export interface Channel {
   friendCompletedExercises: ExerciseKey[];
   creatorDonePeriod: string;
   friendDonePeriod: string;
+  creatorRepsDone?: number;
+  friendRepsDone?: number;
   totalCompletedPeriods: number;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -180,6 +182,8 @@ export interface SharedSetTarget {
   friendName: string;
   friendPhoto: string;
   targetReps: number;
+  totalTargetReps?: number;
+  alreadyDoneReps?: number;
   currentStreak: number;
   periodKey: string;
 }
