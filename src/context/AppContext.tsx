@@ -18,6 +18,7 @@ import {
   auth,
   createFirestoreId,
   db,
+  ensureIOSLocalAuthPersistence,
   generateFriendCode,
   handleFirestoreError,
   linkPasswordToAccount,
@@ -225,6 +226,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // Auth listener + fast cached profile entry with background Firestore sync
   useEffect(() => {
     let active = true;
+    // Ask the browser/OS to protect app storage from automatic eviction
+    if (typeof navigator !== 'undefined' && navigator.storage && typeof navigator.storage.persist === 'function') {
+      navigator.storage.persist().catch(() => undefined);
+    }
+
     const unsub = onAuthStateChanged(auth, async (user) => {
       if (!active) return;
       setFirebaseUser(user);
@@ -240,6 +246,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setAuthReady(true);
         return;
       }
+
+      // Migrate any existing iOS IndexedDB auth session into localStorage so future
+      // Home Screen app launches restore the session immediately.
+      void ensureIOSLocalAuthPersistence();
 
       // If we've already signed in before on this device, jump straight in with the cached profile
       // while Firestore refreshes everything live in the background.

@@ -1,29 +1,66 @@
 import { initializeApp } from 'firebase/app';
 import {
   browserLocalPersistence,
+  browserPopupRedirectResolver,
   EmailAuthProvider,
   getAuth,
   GoogleAuthProvider,
   indexedDBLocalPersistence,
+  initializeAuth,
   linkWithCredential,
   setPersistence,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  type Auth,
 } from 'firebase/auth';
 import { getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
+const isIOSDevice =
+  typeof navigator !== 'undefined' &&
+  (/iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
-export const auth = getAuth(app);
-void setPersistence(auth, indexedDBLocalPersistence)
-  .catch(() => setPersistence(auth, browserLocalPersistence))
-  .catch((err) => {
-    console.warn('Could not set persistent auth storage:', err);
-  });
+
+function createAuthInstance(): Auth {
+  // On iPhone/iPad (especially Home Screen PWAs), WebKit can drop or stall IndexedDB handles
+  // across cold launches. Prefer localStorage first on iOS while keeping IndexedDB as fallback
+  // so existing signed-in users are still discovered and never forced out unnecessarily.
+  const persistence = isIOSDevice
+    ? [browserLocalPersistence, indexedDBLocalPersistence]
+    : [indexedDBLocalPersistence, browserLocalPersistence];
+  try {
+    return initializeAuth(app, {
+      persistence,
+      popupRedirectResolver: browserPopupRedirectResolver,
+    });
+  } catch {
+    return getAuth(app);
+  }
+}
+
+export const auth = createAuthInstance();
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export async function ensureIOSLocalAuthPersistence(): Promise<void> {
+  if (!isIOSDevice || typeof window === 'undefined') return;
+  const authKey = `firebase:authUser:${firebaseConfig.apiKey}:${app.name}`;
+  try {
+    const testKey = '__repmates_ls_test__';
+    window.localStorage.setItem(testKey, '1');
+    window.localStorage.removeItem(testKey);
+    if (window.localStorage.getItem(authKey)) {
+      return;
+    }
+    await setPersistence(auth, browserLocalPersistence);
+  } catch {
+    // Ignore if storage is restricted (e.g. Private Browsing)
+  }
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -96,9 +133,6 @@ export async function linkPasswordToAccount(password: string): Promise<void> {
 }
 
 export async function signInWithEmailPassword(email: string, password: string): Promise<void> {
-  await setPersistence(auth, indexedDBLocalPersistence).catch(() =>
-    setPersistence(auth, browserLocalPersistence),
-  );
   await signInWithEmailAndPassword(auth, email.trim(), password);
 }
 
