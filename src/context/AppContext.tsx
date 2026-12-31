@@ -610,10 +610,34 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try {
       await signInWithGoogle();
     } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
       const msg = err instanceof Error ? err.message : 'Sign-in failed. Please try again.';
-      if (!msg.includes('popup-closed-by-user')) {
-        setAuthError(msg);
+      if (code === 'auth/popup-closed-by-user' || msg.includes('popup-closed-by-user')) {
+        return;
       }
+      if (
+        code === 'auth/popup-blocked' ||
+        msg.includes('popup-blocked')
+      ) {
+        setAuthError(
+          'Your browser blocked the Google sign-in window. Open this link in Safari (not an in-app browser), tap Allow when asked about pop-ups, and try again.',
+        );
+        return;
+      }
+      if (
+        msg.toLowerCase().includes('initial state') ||
+        msg.toLowerCase().includes('sessionstorage') ||
+        code === 'auth/web-storage-unsupported'
+      ) {
+        setAuthError(
+          'iPhone blocked sign-in storage. Open this link directly in Safari (turn off Private Browsing and make sure it is not opened inside Messages/Instagram), sign in there first, then add it to your Home Screen.',
+        );
+        return;
+      }
+      setAuthError(msg);
     }
   }, []);
 

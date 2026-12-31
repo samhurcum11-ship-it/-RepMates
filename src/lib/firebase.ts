@@ -23,6 +23,7 @@ void setPersistence(auth, indexedDBLocalPersistence)
     console.warn('Could not set persistent auth storage:', err);
   });
 export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export enum OperationType {
   CREATE = 'create',
@@ -77,9 +78,8 @@ export function handleFirestoreError(
 }
 
 export async function signInWithGoogle(): Promise<void> {
-  await setPersistence(auth, indexedDBLocalPersistence).catch(() =>
-    setPersistence(auth, browserLocalPersistence),
-  );
+  // Call signInWithPopup synchronously inside the click handler (no prior await)
+  // so iPhone Safari preserves the user-gesture token and doesn't block or detach the popup.
   await signInWithPopup(auth, googleProvider);
 }
 
